@@ -273,10 +273,16 @@ it("forwards a marker cloud to the desktop", async () => {
   const desktop = await openSocket(`ws://127.0.0.1:${httpPort}/markers`);
   const inbox = textInbox(desktop);
   desktop.send(JSON.stringify({ role: "desktop" }));
+  const reconstruction = await openSocket(`ws://127.0.0.1:${ingestPort}/v1/ingest`);
+  const feed = textInbox(reconstruction);
+  reconstruction.send(JSON.stringify({ role: "desktop", markers: true }));
+  await readUntil(feed, (text) => jsonKind(text) === "scene");
   const published = JSON.stringify(markers);
   desktop.send(published);
   const received = await readUntil(inbox, (text) => text.includes("\"m1\""));
   expect(JSON.parse(received)).toEqual(markers);
+  expect(JSON.parse(await readUntil(feed, (text) => jsonKind(text) === "markers"))).toEqual(markers);
+  reconstruction.close();
   desktop.close();
 });
 

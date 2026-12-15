@@ -1311,14 +1311,16 @@ function acceptIngest(relay: Relay, socket: WebSocket, access: "local" | "publis
   socket.on("message", (data: RawData, isBinary: boolean) => {
     if (isBinary) return;
     const text = toBuffer(data).toString("utf8");
-    if (isDesktopRole(text)) {
+    const value = parseJsonText(text);
+    if (isRecord(value) && value.role === "desktop") {
       if (access === "publisher") return;
       relay.ingestDesktops.add(socket);
+      if (value.markers === true) relay.markerDesktops.add(socket);
+      else relay.markerDesktops.delete(socket);
       if (socket.readyState === WebSocket.OPEN) socket.send(sceneMessage(relay.samples));
       return;
     }
     if (access === "reader") return;
-    const value = parseJsonText(text);
     const forgotten = forgetStream(value);
     if (forgotten) {
       published.delete(forgotten);
@@ -1331,6 +1333,7 @@ function acceptIngest(relay: Relay, socket: WebSocket, access: "local" | "publis
   });
   const drop = () => {
     relay.ingestDesktops.delete(socket);
+    relay.markerDesktops.delete(socket);
     dropStreams(relay, [...published]);
     published.clear();
   };
