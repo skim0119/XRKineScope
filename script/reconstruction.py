@@ -399,6 +399,16 @@ def make_rod(spec: Spec):
     )
 
 
+def fit_rod(rod, frame: Frame, spec: Spec):
+    if frame.stations.size < 2:
+        raise MeasurementError("include at least two stations to reconstruct the rod")
+    tip_included = any(body.include and body.name == "arm_tip" for body in spec.bodies)
+    length = spec.length_m if tip_included else spec_span(frame)
+    if np.isclose(np.sum(rod.rest_lengths), length, rtol=0, atol=1e-12):
+        return rod
+    return make_rod(replace(spec, length_m=length))
+
+
 def solve(rod, frame: Frame, guess, spec: Spec):
     from br2_vision.smoothing import Observations, SmoothingOptions, reconstruct
 
@@ -615,7 +625,7 @@ async def open_ws(url: str) -> Client:
 def snapshot_token(app: App):
     if app.poses is None:
         return None
-    names = {body.name for body in app.spec.bodies}
+    names = {body.name for body in app.spec.bodies if body.include}
     pose_part = tuple(
         (
             name,
@@ -628,7 +638,7 @@ def snapshot_token(app: App):
     body_part = tuple(
         (body.name, round(body.arclength_m, 6), body.include, body.flip) for body in app.spec.bodies
     )
-    tip = tuple(np.round(app.tip, 5)) if app.tip is not None else None
+    tip = tuple(np.round(app.tip, 5)) if "arm_tip" in names and app.tip is not None else None
     return (app.generation, body_part, (pose_part, tip), app.connected)
 
 
@@ -692,6 +702,8 @@ def on_key(app: App, key: int) -> None:
     if names and app.selected not in names:
         app.selected = names[0]
     index = names.index(app.selected) if app.selected in names else 0
+    if key in (ord("J"), ord("K"), ord(" "), ord("f")):
+        app.generation += 1
     if key in (curses.KEY_UP, ord("k")) and index > 0:
         app.selected = names[index - 1]
     elif key in (curses.KEY_DOWN, ord("j")) and index + 1 < len(names):
@@ -806,20 +818,11 @@ async def fit_loop(app: App) -> None:
         )
         poses = {name: Pose(pose.position.copy(), pose.quaternion.copy()) for name, pose in app.poses.items()}
         guess = app.guess if app.guess_sig == body_part else None
-        rod = app.rod
-        try:
-            frame = measure_frame(spec, poses, app.tip)
-        except MeasurementError as error:
-            if generation != app.generation:
-                continue
-            set_note(app, str(error))
-            await clear_rod(app)
-            if generation == app.generation:
-                app.done_token = token
-            continue
         started = time.perf_counter()
         try:
-            result = await asyncio.to_thread(solve, rod, frame, guess, spec)
+            frame = measure_frame(spec, poses, app.tip)
+            app.rod = fit_rod(app.rod, frame, spec)
+            result = await asyncio.to_thread(solve, app.rod, frame, guess, spec)
         except Exception as error:
             if generation != app.generation:
                 continue

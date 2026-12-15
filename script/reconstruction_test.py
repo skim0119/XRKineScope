@@ -13,6 +13,7 @@ import reconstruction as rec
 
 def spec_with(bodies):
     base = rec.load_config(Path(__file__).with_name("config.ini"))
+    base.lowest_marker_tip = False
     base.bodies = bodies
     return base
 
@@ -24,7 +25,6 @@ def pose(position, rotation):
 class MarkerTipTest(unittest.TestCase):
     def test_lowest_world_marker_only_constrains_position(self):
         spec = rec.load_config(rec.CONFIG_PATH)
-        self.assertFalse(spec.lowest_marker_tip)
         spec.lowest_marker_tip = True
         app = rec.App(rec.CONFIG_PATH, spec)
         app.poses = {
@@ -43,6 +43,29 @@ class MarkerTipTest(unittest.TestCase):
         rec.parse_scene('{"kind":"markers","points":[]}', app)
         with self.assertRaisesRegex(rec.MeasurementError, "NatNet"):
             rec.measure_frame(spec, app.poses, app.tip)
+
+    def test_toggle_tip_resizes_mesh_from_selected_clamp(self):
+        spec = spec_with([
+            rec.Body("arm_L1", 0.06, True),
+            rec.Body("arm_L2", 0.13, True),
+            rec.Body("arm_tip", 0.27, False),
+        ])
+        spec.lowest_marker_tip = True
+        poses = {b.name: pose([0, 0, -b.arclength_m], Rotation.identity()) for b in spec.bodies[:2]}
+        frame = rec.measure_frame(spec, poses)
+        rod = rec.fit_rod(rec.make_rod(spec), frame, spec)
+        self.assertAlmostEqual(sum(rod.rest_lengths), 0.07)
+        self.assertIs(rec.fit_rod(rod, frame, spec), rod)
+        self.assertEqual(frame.directors.shape[2], 2)
+        spec.bodies[-1].include = True
+        frame = rec.measure_frame(spec, poses, np.array([0, 0, -0.27]))
+        self.assertAlmostEqual(sum(rec.fit_rod(rod, frame, spec).rest_lengths), 0.27)
+
+    def test_clamp_alone_has_no_fit(self):
+        spec = spec_with([rec.Body("arm_base", 0, True)])
+        frame = rec.measure_frame(spec, {"arm_base": pose([0, 0, 0], Rotation.identity())})
+        with self.assertRaisesRegex(rec.MeasurementError, "two stations"):
+            rec.fit_rod(rec.make_rod(spec), frame, spec)
 
     def test_marker_cannot_be_the_clamp(self):
         spec = spec_with([rec.Body("arm_tip", 0.27, True)])
