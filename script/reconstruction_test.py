@@ -21,6 +21,36 @@ def pose(position, rotation):
     return rec.Pose(np.asarray(position, dtype=float), np.asarray(rotation.as_quat(), dtype=float))
 
 
+class MarkerTipTest(unittest.TestCase):
+    def test_lowest_world_marker_only_constrains_position(self):
+        spec = rec.load_config(rec.CONFIG_PATH)
+        self.assertFalse(spec.lowest_marker_tip)
+        spec.lowest_marker_tip = True
+        app = rec.App(rec.CONFIG_PATH, spec)
+        app.poses = {
+            "arm_base": pose([1, 2, 3], Rotation.identity()),
+            "arm_L2": pose([1, 2, 2.872], Rotation.identity()),
+        }
+        before = rec.snapshot_token(app)
+        points = [{"position_m": xyz} for xyz in ([1, 2, 2.9], [1.01, 2, 2.73], [0, 0], [None, 0, -1])]
+        rec.parse_scene(json.dumps({"kind": "markers", "points": points}), app)
+        self.assertNotEqual(before, rec.snapshot_token(app))
+        frame = rec.measure_frame(spec, app.poses, app.tip)
+        np.testing.assert_allclose(frame.positions[:, -1], [0.01, 0, 0.27])
+        np.testing.assert_allclose(frame.stations, [0, 0.1281, 0.27])
+        self.assertEqual(frame.directors.shape, (3, 3, 2))
+
+        rec.parse_scene('{"kind":"markers","points":[]}', app)
+        with self.assertRaisesRegex(rec.MeasurementError, "NatNet"):
+            rec.measure_frame(spec, app.poses, app.tip)
+
+    def test_marker_cannot_be_the_clamp(self):
+        spec = spec_with([rec.Body("arm_tip", 0.27, True)])
+        spec.lowest_marker_tip = True
+        with self.assertRaisesRegex(rec.MeasurementError, "rigid clamp"):
+            rec.measure_frame(spec, {}, np.zeros(3))
+
+
 class ConfigTest(unittest.TestCase):
     def test_forget_names_the_rod_stream(self):
         self.assertEqual(rec.forget_message(), {"version": 1, "stream": "rod/arm", "forget": True})

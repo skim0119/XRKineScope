@@ -66,6 +66,7 @@ class Spec:
     director_weight: float
     max_outer_iterations: int
     bodies: list[Body]
+    lowest_marker_tip: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,7 @@ class App:
     done_token: object | None = None
     cleared: bool = False
     reopen: bool = False
+    tip: np.ndarray | None = None
 
 
 def ordered(bodies: list[Body]) -> list[Body]:
@@ -153,7 +155,7 @@ def body_rotation(pose: Pose, basis: np.ndarray) -> tuple[np.ndarray, np.ndarray
     return rotation, pose.position.copy()
 
 
-def measure_frame(spec: Spec, poses: dict[str, Pose]) -> Frame:
+def measure_frame(spec: Spec, poses: dict[str, Pose], tip: np.ndarray | None = None) -> Frame:
     """Express the included bodies in the clamp body frame.
 
     The clamp is the included body with the smallest arclength. Stations passed
@@ -162,7 +164,14 @@ def measure_frame(spec: Spec, poses: dict[str, Pose]) -> Frame:
     rows = [body for body in ordered(spec.bodies) if body.include]
     if not rows:
         raise MeasurementError("no body included")
-    missing = [body.name for body in rows if body.name not in poses]
+    rigid = rows
+    if spec.lowest_marker_tip and any(body.name == "arm_tip" for body in rows):
+        if len(rows) < 2 or rows[-1].name != "arm_tip":
+            raise MeasurementError("marker arm_tip must follow a rigid clamp and be last")
+        if tip is None:
+            raise MeasurementError("waiting for NatNet tip marker")
+        rigid = rows[:-1]
+    missing = [body.name for body in rigid if body.name not in poses]
     if missing:
         raise MeasurementError("waiting for " + ", ".join(missing))
     shift = rows[0].arclength_m
@@ -179,11 +188,13 @@ def measure_frame(spec: Spec, poses: dict[str, Pose]) -> Frame:
     clamp_rotation, origin = body_rotation(poses[rows[0].name], turned if rows[0].flip else basis)
     positions = []
     directors = []
-    for body in rows:
+    for body in rigid:
         rotation, point = body_rotation(poses[body.name], turned if body.flip else basis)
         positions.append(clamp_rotation.T @ (point - origin))
         # PyElastica directors map lab coordinates into the material frame.
         directors.append(rotation.T @ clamp_rotation)
+    if len(rigid) < len(rows):
+        positions.append(clamp_rotation.T @ (tip - origin))
     return Frame(
         stations,
         np.column_stack(positions),
@@ -353,6 +364,7 @@ def load_config(path: Path) -> Spec:
         director_weight,
         outer,
         bodies,
+        parser.getboolean("rod", "lowest_marker_tip", fallback=False),
     )
 
 
@@ -397,16 +409,39 @@ def solve(rod, frame: Frame, guess, spec: Spec):
         director_weight=spec.director_weight,
         max_outer_iterations=spec.max_outer_iterations,
     )
-    observations = Observations(frame.stations, frame.positions, frame.stations, frame.directors)
+    # Only the final station can be position-only.
+    director_s = frame.stations[:frame.directors.shape[2]]
+    observations = Observations(frame.stations, frame.positions, director_s, frame.directors)
     return reconstruct(rod, observations, options=options, initial_guess=guess)
 
 
-def parse_scene(text: str) -> dict[str, Pose] | None:
+def lowest_marker(points) -> np.ndarray | None:
+    lowest = None
+    if not isinstance(points, list):
+        return None
+    for point in points:
+        if not isinstance(point, dict):
+            continue
+        try:
+            xyz = np.asarray(point.get("position_m"), dtype=float)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if xyz.shape == (3,) and np.isfinite(xyz).all() and (lowest is None or xyz[2] < lowest[2]):
+            lowest = xyz
+    return lowest
+
+
+def parse_scene(text: str, app: App | None = None) -> dict[str, Pose] | None:
     try:
         value = json.loads(text)
     except json.JSONDecodeError:
         return None
-    if not isinstance(value, dict) or value.get("kind") != "scene":
+    if not isinstance(value, dict):
+        return None
+    if app is not None and app.spec.lowest_marker_tip and value.get("kind") == "markers":
+        app.tip = lowest_marker(value.get("points"))
+        app.dirty = True
+    if value.get("kind") != "scene":
         return None
     poses: dict[str, Pose] = {}
     samples = value.get("samples")
@@ -593,7 +628,8 @@ def snapshot_token(app: App):
     body_part = tuple(
         (body.name, round(body.arclength_m, 6), body.include, body.flip) for body in app.spec.bodies
     )
-    return (app.generation, body_part, pose_part, app.connected)
+    tip = tuple(np.round(app.tip, 5)) if app.tip is not None else None
+    return (app.generation, body_part, (pose_part, tip), app.connected)
 
 
 def set_note(app: App, text: str) -> None:
@@ -606,6 +642,8 @@ def set_note(app: App, text: str) -> None:
 def pose_label(app: App, body: Body, rows: list[Body]) -> str:
     if not body.include:
         return "off"
+    if app.spec.lowest_marker_tip and body.name == "arm_tip":
+        return "marker" if app.tip is not None else "waiting"
     if app.poses is None or body.name not in app.poses:
         return "waiting"
     included = [item for item in rows if item.include]
@@ -693,6 +731,7 @@ def reload_config(app: App) -> None:
         set_note(app, str(error).splitlines()[0][:200])
         return
     app.spec = spec
+    app.tip = None
     app.rod = rod
     app.guess = None
     app.guess_sig = None
@@ -723,12 +762,15 @@ async def session(app: App) -> None:
             app.client_url = url
             app.connected = True
             app.dirty = True
-            await client.send(json.dumps({"role": "desktop"}))
+            subscription = {"role": "desktop"}
+            if app.spec.lowest_marker_tip:
+                subscription["markers"] = True
+            await client.send(json.dumps(subscription))
             while app.running and not client.closed:
                 text = await client.recv()
                 if text is None:
                     break
-                poses = parse_scene(text)
+                poses = parse_scene(text, app)
                 if poses is None:
                     continue
                 app.poses = poses
@@ -739,6 +781,7 @@ async def session(app: App) -> None:
             if client is None or not client.closed:
                 set_note(app, str(error).splitlines()[0][:200])
         finally:
+            app.tip = None
             app.connected = False
             app.dirty = True
             if client is not None:
@@ -765,7 +808,7 @@ async def fit_loop(app: App) -> None:
         guess = app.guess if app.guess_sig == body_part else None
         rod = app.rod
         try:
-            frame = measure_frame(spec, poses)
+            frame = measure_frame(spec, poses, app.tip)
         except MeasurementError as error:
             if generation != app.generation:
                 continue
