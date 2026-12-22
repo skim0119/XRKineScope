@@ -148,7 +148,7 @@ export function parseLook(text: string): PictureLook | null {
   return readLook(value);
 }
 
-export function parseCommand(text: string): { command: CaptureCommand; camera: string | null; look: PictureLook | null } | null {
+export function parseCommand(text: string): { bake?: boolean; command: CaptureCommand; camera: string | null; look: PictureLook | null } | null {
   const value = readObject(text);
   if (!value) return null;
   if (
@@ -163,10 +163,10 @@ export function parseCommand(text: string): { command: CaptureCommand; camera: s
   const hasLook = "contrast" in value || "opacity" in value || "debug" in value || "stream" in value;
   const look = hasLook ? readLook(value) : null;
   if (hasLook && !look) return null;
-  if (value.camera === undefined) return { command: value.command, camera: null, look };
-  const camera = parseCameraId(value.camera);
-  if (!camera) return null;
-  return { command: value.command, camera, look };
+  if (value.bake !== undefined && typeof value.bake !== "boolean") return null;
+  const camera = value.camera === undefined ? null : parseCameraId(value.camera);
+  if (value.camera !== undefined && !camera) return null;
+  return { command: value.command, camera, look, bake: value.bake };
 }
 
 export function parseCameraLinks(text: string): readonly CameraLink[] | null {

@@ -322,7 +322,12 @@ async function route(
     return;
   }
   if (path === "/api/recording/start" && req.method === "POST") {
-    await postRecording(req, res, ctx.relay, "record_start", camera);
+    const bake = new URL(req.url!, "http://localhost").searchParams.get("bake");
+    if (bake !== null && bake !== "true" && bake !== "false") {
+      sendJson(res, 400, { error: "bad bake" });
+      return;
+    }
+    await postRecording(req, res, ctx.relay, "record_start", camera, bake !== "false");
     return;
   }
   if (path === "/api/recording/stop" && req.method === "POST") {
@@ -438,6 +443,9 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   const cameraPath = join(capturesDir, take.file);
   const log = relay.takes.get(take.takeId);
   let sidecar = {
+    ...(!take.bake && {
+      width: take.width, height: take.height, glyphPx: take.glyphPx, camera: take.camera, look: take.look,
+    }),
     takeId: take.takeId,
     file: take.file,
     startedDate: take.startedDate,
@@ -463,6 +471,8 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   for (const link of relay.phones.values()) {
     if (link.takeId === take.takeId) link.takeId = null;
   }
+  // Leave lookApplied unset so posting the sidecar to /api/takes can bake it later.
+  if (!take.bake) return null;
   const { markers, looks, scenes, phoneDate, serverDate } = sidecar;
   const cache = take.camera ? await calibrationFor(take.camera) : await readCalibration();
   const extrinsicFile = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
@@ -883,6 +893,7 @@ async function postRecording(
   relay: Relay,
   command: "record_start" | "record_stop",
   queryCamera: string | null,
+  bake = true,
 ): Promise<void> {
   const bodyCamera = await readRecordingCamera(req);
   if (bodyCamera === false) {
@@ -923,7 +934,7 @@ async function postRecording(
     return;
   }
   const serverDate = Date.now();
-  const sent = sendPhoneCommand(relay, command, target.id, relay.look);
+  const sent = sendPhoneCommand(relay, command, target.id, relay.look, bake);
   if (!sent) {
     sendJson(res, 404, { error: "phone not connected", serverDate, cameras: linkedCameras(relay) });
     return;
@@ -956,8 +967,8 @@ async function readRecordingCamera(req: IncomingMessage): Promise<string | null 
   return parseCameraId(value.camera) ?? false;
 }
 
-function sendPhoneCommand(relay: Relay, command: CaptureCommand, camera: string | null, look: PictureLook | null): boolean {
-  const outbound = JSON.stringify(look ? { ...look, command } : { command });
+function sendPhoneCommand(relay: Relay, command: CaptureCommand, camera: string | null, look: PictureLook | null, bake = true): boolean {
+  const outbound = JSON.stringify({ ...look, command, bake: bake ? undefined : false });
   let sent = false;
   for (const [phone, link] of relay.phones) {
     if (camera && link.camera !== camera) continue;

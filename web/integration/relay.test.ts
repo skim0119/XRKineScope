@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { request, type IncomingHttpHeaders } from "node:http";
 import { createRequire } from "node:module";
@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { parseCommand } from "../src/control";
 import WebSocket from "ws";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
@@ -183,7 +184,34 @@ it("starts and stops recording through the HTTP API", async () => {
   expect(await stopped.json()).toMatchObject({ changed: true, command: "record_stop", camera: "lab-cam" });
   const stopCommand = await readUntil(phoneBox, (text) => jsonCommand(text) === "record_stop");
   expect(JSON.parse(stopCommand)).toEqual({ command: "record_stop" });
+  phone.send(JSON.stringify({ recording: false }));
+  await waitForRecordingState("lab-cam", false);
+  const next = await fetch(`http://127.0.0.1:${httpPort}/api/recording/start?camera=lab-cam&bake=false`, { method: "POST" });
+  expect(next.status).toBe(200);
+  const deferred = await readUntil(phoneBox, (text) => jsonCommand(text) === "record_start");
+  expect(parseCommand(deferred)?.bake).toBe(false);
   phone.close();
+});
+
+it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("defers baking until the sidecar is posted", async () => {
+  const dir = join(dataDir, "captures", "batch");
+  mkdirSync(dir, { recursive: true });
+  const clip = join(dir, "clip-2.mp4");
+  expect(spawnSync("ffmpeg", ["-f", "lavfi", "-i", "color=s=32x32:d=0.2", clip]).status).toBe(0);
+  const raw = readFileSync(clip);
+  const post = async (body: string) => {
+    const res = await fetch(`http://127.0.0.1:${httpPort}/api/takes`, { method: "POST", body });
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  expect(await post(JSON.stringify({
+    file: "batch/clip-2.mp4", takeId: "12345678-1234-4123-8123-123456789abd",
+    startedDate: 1, width: 32, height: 32, frames: [], bake: false,
+    contrast: 0.5, opacity: 1, debug: false, stream: false,
+  }))).toMatchObject({ look: null });
+  expect(readFileSync(clip)).toEqual(raw);
+  expect(await post(readFileSync(join(dir, "clip-2.json"), "utf8"))).toMatchObject({ look: true });
+  expect(readFileSync(clip + ".raw")).toEqual(raw);
 });
 
 it("retains take history after a failed save and replays concurrent and later retries", async () => {

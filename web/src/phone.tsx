@@ -59,6 +59,7 @@ type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
 type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
 type FrameStamp = { mediaTime: number; date: number };
 type TakeUpload = {
+  bake: boolean;
   takeId: string;
   startedDate: number;
   width: number;
@@ -88,7 +89,7 @@ function PhoneApp() {
   const cameraId = parseCameraId(committed);
   const cameraRef = useRef(cameraId ?? "");
   cameraRef.current = cameraId ?? "";
-  const commands = useRef<(command: CaptureCommand) => void>(() => undefined);
+  const commands = useRef<(command: CaptureCommand, bake?: boolean) => void>(() => undefined);
   const syncShot = useRef<() => void>(() => undefined);
   const [session, dispatch] = useReducer(reduceApp, initialSession);
   const cacheRef = useRef(session.cache);
@@ -292,7 +293,7 @@ function PhoneApp() {
         const command = parseCommand(event.data);
         if (command) {
           if (command.look) holdLook(command.look);
-          commands.current(command.command);
+          commands.current(command.command, command.bake);
           return;
         }
         const look = parseLook(event.data);
@@ -721,7 +722,7 @@ function PhoneApp() {
     current.stop();
   }
 
-  async function startRecord() {
+  async function startRecord(bake = true) {
     if (isRecording()) return;
     const video = videoRef.current;
     const cache = session.cache;
@@ -763,7 +764,7 @@ function PhoneApp() {
       recorderRef.current = null;
       tell({ recording: false });
       const blob = new Blob(chunks, { type: recorder.mimeType || "application/octet-stream" });
-      void postClip(blob, { takeId, startedDate, width, height, frameRate, frames: stamps });
+      void postClip(blob, { bake, takeId, startedDate, width, height, frameRate, frames: stamps });
     };
     recorderRef.current = recorder;
     try {
@@ -950,9 +951,9 @@ function PhoneApp() {
     };
   }
 
-  commands.current = (command) => {
+  commands.current = (command, bake) => {
     if (command === "photo") void takeImage();
-    else if (command === "record_start") void startRecord();
+    else if (command === "record_start") void startRecord(bake);
     else if (command === "record_stop") stopRecord();
     else if (command === "sync") syncShot.current();
     else void toggleRecord();

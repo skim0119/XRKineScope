@@ -18,6 +18,7 @@ export type TakeRequest = {
   readonly camera: string | null;
   readonly look: PictureLook | null;
   readonly overlay: string | null;
+  readonly bake: boolean;
   readonly painted: boolean;
   readonly glyphPx: number;
 };
@@ -135,13 +136,14 @@ export function parseTake(value: unknown): TakeRequest | null {
     camera = folder;
   }
   const hasLook = "contrast" in value || "opacity" in value || "debug" in value || "stream" in value;
-  const look = hasLook ? readLook(value) : null;
-  if (hasLook && !look) return null;
+  const look = hasLook ? readLook(value) : isRecord(value.look) ? readLook(value.look) : null;
+  if ((hasLook || value.look != null) && !look) return null;
   let overlay: string | null = null;
   if (value.overlay !== undefined && value.overlay !== null) {
     if (typeof value.overlay !== "string" || value.overlay.length === 0 || value.overlay.length > 40_000_000) return null;
     overlay = value.overlay;
   }
+  if (value.bake !== undefined && typeof value.bake !== "boolean") return null;
   let painted = false;
   if (value.painted !== undefined) {
     if (typeof value.painted !== "boolean") return null;
@@ -172,6 +174,7 @@ export function parseTake(value: unknown): TakeRequest | null {
     camera,
     look,
     overlay,
+    bake: value.bake !== false,
     painted,
     glyphPx,
   };
