@@ -2,7 +2,7 @@ import { buildDevicePages, deviceApi, devicePairing, loadDevicePairing, localCon
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { createReadStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { copyFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -29,7 +29,9 @@ import { natNetFrame } from "./src/natnet";
 import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
-import { validRegion } from "./src/region";
+import { validRegion, type Region } from "./src/region";
+import { rectifier } from "./src/rectify";
+import { lensOnFrame } from "./src/overlay";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
 import { textRoute, type CaptureCommand, type PictureLook } from "./src/control";
 import { dateForMediaTime, mediaTimeAt, parseTake, type TakeRequest, type TimedMarkers } from "./src/overlay";
@@ -446,28 +448,29 @@ async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay):
   }
   const key = jsonPathFor(join(capturesDir, take.file));
   const active = finalizing.get(key);
-  if (active && (active.id !== take.takeId || active.file !== take.file)) {
+  const options = JSON.stringify([take.bake,take.undistort,take.crop,take.overlays]);
+  if (active && (active.id !== take.takeId || active.file !== take.file || active.options !== options)) {
     sendJson(res, 409, { error: "clip already claimed" });
     return;
   }
   const job = active?.job ?? finalizeTake(take, relay, key).finally(() => finalizing.delete(key));
-  if (!active) finalizing.set(key, { id: take.takeId, file: take.file, job });
+  if (!active) finalizing.set(key, { id: take.takeId, file: take.file, options, job });
   const result = await job;
   if (result === "conflict") sendJson(res, 409, { error: "clip already claimed" });
+  else if (typeof result === "string") sendJson(res, 200, { file: take.file, output: result, data: null, look: true });
   else sendJson(res, 200, { file: take.file, data: null, look: result });
 }
 
-type FinalizeResult = boolean | null | "conflict";
-const finalizing = new Map<string, { id: string; file: string; job: Promise<FinalizeResult> }>();
+type FinalizeResult = string | false | null;
+const finalizing = new Map<string, { id: string; file: string; options: string; job: Promise<FinalizeResult> }>();
 
 async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Promise<FinalizeResult> {
   const cameraPath = join(capturesDir, take.file);
   const log = relay.takes.get(take.takeId);
   let sidecar = {
     calibration: log ? await log.snapshot : take.camera ? await cameraSnapshot(take.camera) : undefined,
-    ...(!take.bake && {
-      width: take.width, height: take.height, glyphPx: take.glyphPx, camera: take.camera, look: take.look,
-    }),
+    width: take.width, height: take.height, glyphPx: take.glyphPx, camera: take.camera, look: take.look,
+    undistort: take.undistort, crop: take.crop, overlays: take.overlays, painted: take.painted,
     takeId: take.takeId,
     file: take.file,
     startedDate: take.startedDate,
@@ -482,8 +485,9 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   try {
     const saved = JSON.parse(await readFile(path, "utf8"));
     if (saved?.takeId !== take.takeId || saved.file !== take.file) return "conflict";
-    if (saved.lookApplied === true || saved.lookApplied === null) return saved.lookApplied;
     sidecar = saved;
+    take = { ...take, frames: saved.frames, look: saved.look ?? take.look,
+      glyphPx: saved.glyphPx ?? take.glyphPx, painted: saved.painted ?? take.painted };
   } catch (error) {
     if (!isEnoent(error)) throw error;
     await stat(cameraPath);
@@ -500,15 +504,29 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   const extrinsicFile = sidecar.calibration ? sidecar.calibration.extrinsic : take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
   const extrinsic = extrinsicFile ? parseExtrinsic(extrinsicFile) : null;
   let lookApplied: boolean | null = null;
-  if (!take.painted && takeNeedsBake(take.look, looks, markers, scenes, extrinsic)) {
-    lookApplied = await bakeSavedTake(cameraPath, (frame, index, fps, width, height) => {
+  const roi = take.crop === false ? null : sidecar.calibration?.roi;
+  // The picker uses the rectified preview. Its bounds cannot crop distorted pixels.
+  const correct = Boolean(roi && cache) || take.undistort === true;
+  if (correct && !cache) return false;
+  const model = correct && cache ? { ...cache, k1:0, k2:0, k3:0, p1:0, p2:0 } : cache;
+  const overlay = !take.painted && take.overlays !== false && takeNeedsBake(take.look, looks, markers, scenes, extrinsic);
+  let rectify: ReturnType<typeof rectifier> | undefined;
+  if (overlay || correct || roi) {
+    const variant = [correct && "rectified", roi && "crop", overlay && "overlay"].filter(Boolean).join("-");
+    const output = take.file.replace(/(\.[^.]+)$/, "." + variant + "$1");
+    lookApplied = await bakeSavedTake(cameraPath, join(capturesDir, output), (frame, index, fps, width, height) => {
+      if (correct && cache) {
+        rectify ??= rectifier(lensOnFrame(cache, width, height)!, width, height);
+        rectify(frame);
+      }
+      if (!overlay) return;
       const onPhone = dateForMediaTime(take.frames, mediaTimeAt(take.frames, index, fps), phoneDate);
       paintTakeFrame(
         frame,
         width,
         height,
         serverDate + (onPhone - phoneDate),
-        cache,
+        model,
         extrinsic,
         looks,
         markers,
@@ -516,10 +534,10 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
         take.look,
         take.glyphPx,
       );
-    });
+    }, roi);
+    return lookApplied ? output : false;
   }
-  if (lookApplied !== false) await writeSidecar(path, { ...sidecar, lookApplied });
-  return lookApplied;
+  return null;
 }
 
 async function writeSidecar(path: string, value: object): Promise<void> {
@@ -530,15 +548,17 @@ async function writeSidecar(path: string, value: object): Promise<void> {
 
 async function bakeSavedTake(
   cameraPath: string,
+  output: string,
   paint: (frame: Uint8Array, index: number, fps: number, width: number, height: number) => void,
+  roi?: Region | null,
 ): Promise<boolean> {
-  const raw = `${cameraPath}.raw`;
+  // Earlier versions moved the original to .raw and replaced the source file.
+  let raw = `${cameraPath}.raw`;
   try {
     await stat(raw);
   } catch (error) {
     if (!isEnoent(error)) throw error;
-    await copyFile(cameraPath, raw + ".tmp");
-    await rename(raw + ".tmp", raw);
+    raw = cameraPath;
   }
   const ext = cameraPath.slice(cameraPath.lastIndexOf("."));
   const file = basename(cameraPath);
@@ -550,12 +570,12 @@ async function bakeSavedTake(
     if (now < shown) return;
     shown = now + 1000;
     console.log(bakeProgress(file, index, total));
-  });
+  }, roi);
   if (!baked) {
     console.log(`XRKineScope bake ${file} failed`);
     return false;
   }
-  await rename(temp, cameraPath);
+  await rename(temp, output);
   console.log(`XRKineScope bake ${file} done`);
   return true;
 }

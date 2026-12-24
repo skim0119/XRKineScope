@@ -217,7 +217,12 @@ it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("defers baking until t
   await fetch(url, { method: "PUT", body: "null" });
   expect(JSON.parse(readFileSync(join(dir, "clip-2.json"), "utf8")).calibration.roi).toEqual(roi);
   expect(await post(readFileSync(join(dir, "clip-2.json"), "utf8"))).toMatchObject({ look: true });
-  expect(readFileSync(clip + ".raw")).toEqual(raw);
+  const saved = readFileSync(join(dir, "clip-2.json"), "utf8");
+  expect(await post(JSON.stringify({...JSON.parse(saved), crop:false}))).toMatchObject({output:"batch/clip-2.overlay.mp4"});
+  expect(readFileSync(clip)).toEqual(raw);
+  expect(readFileSync(join(dir,"clip-2.json"),"utf8")).toBe(saved);
+  expect(spawnSync("ffprobe", ["-v","error","-show_entries","stream=width,height","-of","csv=p=0",join(dir,"clip-2.crop-overlay.mp4")],
+    { encoding: "utf8" }).stdout.trim()).toBe("16,32");
 });
 
 it("retains take history after a failed save and replays concurrent and later retries", async () => {

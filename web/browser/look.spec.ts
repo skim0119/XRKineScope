@@ -50,7 +50,7 @@ test("saved photo and clip keep contrast and the marker overlay", async ({ page,
   const frame = rgbFrame(readFileSync(clipPath), clipPath.endsWith(".mp4") ? "mp4" : "webm");
   expect(grayFraction(frame)).toBeGreaterThan(0.85);
   expect(chromaCount(frame)).toBeGreaterThan(20);
-  const noted = JSON.parse(readFileSync(clipPath.replace(/\.(mp4|webm|mov|ogv)$/, ".json"), "utf8")) as { frameRate?: number };
+  const noted = JSON.parse(readFileSync(clipPath.replace(/\.overlay\.(mp4|webm|mov|ogv)$/, ".json"), "utf8")) as { frameRate?: number };
   const cameraRate = typeof noted.frameRate === "number" ? noted.frameRate : 0;
   expect(mediaRate(clipPath)).toBeGreaterThan(cameraRate * 0.7);
   await phone.close();
@@ -134,7 +134,7 @@ function captureDir(camera = "look-cam"): string {
 
 function isCapture(name: string, prefix: string): boolean {
   if (!name.startsWith(prefix)) return false;
-  return prefix === "photo-" ? name.endsWith(".jpg") : /\.(mp4|webm|mov|ogv)$/.test(name);
+  return prefix === "photo-" ? name.endsWith(".jpg") : /\.overlay\.(mp4|webm|mov|ogv)$/.test(name);
 }
 
 function captureNames(prefix: string, camera = "look-cam"): Set<string> {

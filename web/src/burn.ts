@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { cropFilter, type Region } from "./region";
 import { rm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import type { Pixel } from "./anchors";
@@ -142,6 +143,7 @@ export async function bakeFrames(
   output: string,
   paint: (frame: Uint8Array, index: number, fps: number, width: number, height: number) => void,
   onFrame?: (index: number, total: number) => void,
+  roi?: Region | null,
 ): Promise<boolean> {
   const info = await probeVideo(input);
   if (!info) return false;
@@ -150,7 +152,7 @@ export async function bakeFrames(
   const ok = await transcode(input, output, info, frameBytes, (frame, index) => {
     paint(frame, index, info.fps, info.width, info.height);
     onFrame?.(index, info.frames);
-  });
+  }, roi);
   if (!ok) await rm(output, { force: true });
   return ok;
 }
@@ -260,6 +262,7 @@ function transcode(
   info: VideoInfo,
   frameBytes: number,
   paint: (frame: Uint8Array, index: number) => void,
+  roi?: Region | null,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     const decode = spawn("ffmpeg", ["-v", "error", "-i", input, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], {
@@ -282,6 +285,7 @@ function transcode(
         "-i",
         "pipe:0",
         "-an",
+        ...(roi ? ["-vf", cropFilter(roi, info.width, info.height)] : []),
         ...videoCodec(output),
         output,
       ],

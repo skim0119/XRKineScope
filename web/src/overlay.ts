@@ -8,6 +8,9 @@ export type FrameStamp = { readonly mediaTime: number; readonly date: number };
 export type TimedMarkers = { readonly date: number; readonly markers: readonly Marker[] };
 
 export type TakeRequest = {
+  readonly undistort?: boolean;
+  readonly crop?: boolean;
+  readonly overlays?: boolean;
   readonly file: string;
   readonly takeId: string;
   readonly startedDate: number;
@@ -144,6 +147,9 @@ export function parseTake(value: unknown): TakeRequest | null {
     overlay = value.overlay;
   }
   if (value.bake !== undefined && typeof value.bake !== "boolean") return null;
+  for (const key of ["undistort", "crop", "overlays"]) {
+    if (value[key] !== undefined && typeof value[key] !== "boolean") return null;
+  }
   let painted = false;
   if (value.painted !== undefined) {
     if (typeof value.painted !== "boolean") return null;
@@ -175,6 +181,9 @@ export function parseTake(value: unknown): TakeRequest | null {
     look,
     overlay,
     bake: value.bake !== false,
+    undistort: value.undistort as boolean | undefined,
+    crop: value.crop as boolean | undefined,
+    overlays: value.overlays as boolean | undefined,
     painted,
     glyphPx,
   };

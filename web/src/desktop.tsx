@@ -164,6 +164,7 @@ function DesktopApp() {
   circlesRef.current = phase.kind === "collecting" ? phase.pixels.length : 0;
   const shownFrame = selected ? (frames.get(selected) ?? null) : null;
   const recording = links.find((link) => link.id === selected)?.recording ?? false;
+  const [defer, setDefer] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -471,6 +472,13 @@ function DesktopApp() {
     const ws = linkRef.current;
     if (!selected || !ws || ws.readyState !== WebSocket.OPEN) {
       setStatus("The phone is not connected.");
+      return;
+    }
+    if (command === "record" && defer && !recording) {
+      ws.send(JSON.stringify(currentLook()));
+      void fetch("/api/recording/start?bake=false&camera=" + encodeURIComponent(selected), { method: "POST" })
+        .then(res => { if (!res.ok) setStatus("Could not start recording."); })
+        .catch(() => setStatus("Could not reach recorder."));
       return;
     }
     ws.send(JSON.stringify({ command, camera: selected, ...currentLook() }));
@@ -1046,6 +1054,33 @@ function DesktopApp() {
           </select>
         )}
         {selected && <RegionPicker key={selected} camera={selected} image={bitmap} recording={recording} />}
+        <label><input type="checkbox" checked={defer} disabled={recording}
+          onChange={e => setDefer(e.target.checked)} /> Bake later</label>
+        <details>
+          <summary>Bake saved recording</summary>
+          <form onSubmit={async e => {
+            e.preventDefault();
+            const form = new FormData(e.currentTarget);
+            const file = form.get("sidecar");
+            if (!(file instanceof File) || !file.size) return;
+            try {
+              const saved = JSON.parse(await file.text());
+              setStatus("Baking " + saved.file);
+              const result = await fetch("/api/takes", { method: "POST", headers: {"content-type":"application/json"},
+                body: JSON.stringify({...saved, bake:true, crop:form.has("crop"),
+                  undistort:form.has("straight"), overlays:form.has("layers")}) });
+              const reply = await result.json();
+              if (!result.ok || reply.look === false) throw Error("Bake failed. Check the clip and lens calibration.");
+              setStatus(reply.output ? "Saved " + reply.output : "No changes selected. Original preserved.");
+            } catch (err) { setStatus(err instanceof Error ? err.message : "Could not bake take."); }
+          }}>
+            <input name="sidecar" aria-label="Saved take JSON" type="file" accept=".json" required style={{maxWidth:"100%"}}/>
+            <label><input name="straight" type="checkbox" defaultChecked/> Correct distortion</label>
+            <label><input name="crop" type="checkbox" defaultChecked/> Crop to region</label>
+            <label><input name="layers" type="checkbox" defaultChecked/> Draw overlays</label>
+            <button disabled={recording}>Bake take</button>
+          </form>
+        </details>
         <div className="actions">
           <button type="button" onClick={spaceSync} disabled={bitmap === null}>
             Space sync
