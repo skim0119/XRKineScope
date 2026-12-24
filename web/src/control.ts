@@ -11,6 +11,8 @@ function saveState(value: Record<string, unknown>): SaveState {
 }
 
 export type CaptureNote = SaveState & {
+  previewDate?: number;
+  serverDate?: number;
   status?: string;
   recording?: boolean;
   date?: number;
@@ -194,6 +196,8 @@ export function parseNote(text: string): CaptureNote | null {
   const value = readObject(text);
   if (!value) return null;
   const note: CaptureNote = {};
+  if (typeof value.previewDate === "number" && Number.isFinite(value.previewDate)) note.previewDate = value.previewDate;
+  if (typeof value.serverDate === "number" && Number.isFinite(value.serverDate)) note.serverDate = value.serverDate;
   if (typeof value.status === "string") note.status = value.status;
   if (typeof value.recording === "boolean") Object.assign(note, { recording: value.recording }, saveState(value));
   if (typeof value.date === "number" && Number.isFinite(value.date)) note.date = value.date;
@@ -205,7 +209,7 @@ export function parseNote(text: string): CaptureNote | null {
   }
   if (typeof value.motion === "string" && value.motion.length > 0 && value.motion.length <= 500) note.motion = value.motion;
   if (value.still === true) note.still = true;
-  if (note.status === undefined && note.recording === undefined && note.motion === undefined && note.still !== true) return null;
+  if (note.previewDate === undefined && note.status === undefined && note.recording === undefined && note.motion === undefined && note.still !== true) return null;
   return note;
 }
 

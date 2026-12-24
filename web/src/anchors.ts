@@ -1557,6 +1557,10 @@ function poseFromParams(params: Param): Rigid {
   };
 }
 
+export function refineCamera(lens: Lens, initial: Rigid, anchors: readonly Anchor[]) {
+  return refinePose(lens, [...rodriguesFromQuaternion(initial.rotation), ...initial.translation], anchors);
+}
+
 function refinePose(lens: Lens, start: Param, anchors: readonly Anchor[]): { pose: Rigid; rms: number } | null {
   let params = start;
   let residual = pixelResiduals(lens, params, anchors);

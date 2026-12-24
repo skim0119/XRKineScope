@@ -143,7 +143,7 @@ function isRecord(error: unknown): error is { code: string } {
 
 export function deviceApi(method: string | undefined, path: string): boolean {
   switch (method) {
-    case "GET": return ["/api/cameras", "/api/calibration", "/api/extrinsic"].includes(path);
+    case "GET": return ["/api/cameras", "/api/calibration", "/api/extrinsic", "/api/clock"].includes(path);
     case "PUT": return path === "/api/calibration";
     case "POST": return ["/api/photos", "/api/clips", "/api/takes"].includes(path);
     default: return false;

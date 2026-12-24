@@ -5,6 +5,7 @@ import { validRegion, type Region } from "./region";
 const CAMERA_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type StoredCamera = {
+  readonly lagMs?: number;
   readonly roi?: Region | null;
   readonly id: string;
   readonly cache: CalibrationCache | null;
@@ -54,7 +55,9 @@ export function parseCameraStore(value: unknown): StoredCamera[] | null {
       );
     }
     if (item.roi != null && !validRegion(item.roi)) return null;
-    cameras.push({ id, cache, extrinsic, ...(item.roi ? { roi: item.roi } : {}) });
+    if (item.lagMs !== undefined && !validLag(item.lagMs)) return null;
+    cameras.push({ id, cache, extrinsic, ...(item.roi ? { roi: item.roi } : {}),
+      ...(validLag(item.lagMs) ? {lagMs:item.lagMs} : {}) });
   }
   return cameras;
 }
@@ -65,9 +68,14 @@ export function serializeCameraStore(cameras: readonly StoredCamera[]): { camera
       const item: { id: string; cache?: CalibrationCache; extrinsic?: ExtrinsicFile } = { id: camera.id };
       if (camera.cache) item.cache = camera.cache;
       if (camera.extrinsic) item.extrinsic = camera.extrinsic;
-      return camera.roi ? { ...item, roi: camera.roi } as StoredCamera : item as StoredCamera;
+      return { ...item, ...(camera.roi ? {roi:camera.roi} : {}),
+        ...(camera.lagMs !== undefined ? {lagMs:camera.lagMs} : {}) } as StoredCamera;
     }),
   };
+}
+
+export function validLag(ms: unknown): ms is number {
+  return typeof ms === "number" && Number.isFinite(ms) && ms >= -100 && ms <= 300;
 }
 
 export function replaceCamera(cameras: readonly StoredCamera[], next: StoredCamera): StoredCamera[] {

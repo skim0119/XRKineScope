@@ -84,6 +84,9 @@ function DesktopApp() {
   const [selected, setSelected] = useState<string | null>(null);
   const [saved, setSaved] = useState<readonly CameraSummary[]>([]);
   const [bitmap, setBitmap] = useState<RgbaImage | null>(null);
+  const [bitmapDate, setBitmapDate] = useState<number|null>(null);
+  const frameDates = useRef(new WeakMap<ArrayBuffer,number>());
+  const nextDate = useRef(new Map<string,number>());
   const [cache, setCache] = useState<CalibrationCache | null>(null);
   const [cacheReady, setCacheReady] = useState(false);
   const [markers, setMarkers] = useState<readonly Marker[]>([]);
@@ -166,6 +169,10 @@ function DesktopApp() {
   const shownFrame = selected ? (frames.get(selected) ?? null) : null;
   const { recording = false, saving, saveError } = links.find((link) => link.id === selected) ?? {};
   const [defer, setDefer] = useState(false);
+  const [crop, setCrop] = useState(true);
+  const [straight, setStraight] = useState(true);
+  const [baking, setBaking] = useState(false);
+  const [exportNote, setExportNote] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -273,6 +280,9 @@ function DesktopApp() {
         if (event.data instanceof ArrayBuffer) {
           const unpacked = unpackFrame(event.data);
           if (!unpacked) return;
+          const date = nextDate.current.get(unpacked.camera);
+          nextDate.current.delete(unpacked.camera);
+          if (date !== undefined) frameDates.current.set(unpacked.jpeg,date);
           if (sharpCameraRef.current && unpacked.camera === sharpCameraRef.current) {
             sharpCameraRef.current = null;
             takeSharpRef.current(unpacked.jpeg);
@@ -294,6 +304,10 @@ function DesktopApp() {
         }
         const note = parseNote(event.data);
         if (!note) return;
+        if (note.previewDate && note.camera) {
+          nextDate.current.set(note.camera,note.previewDate);
+          return;
+        }
         if (note.still && note.camera && note.camera === selectedRef.current && sharpGenRef.current !== 0) {
           sharpCameraRef.current = note.camera;
           return;
@@ -404,6 +418,7 @@ function DesktopApp() {
         const raw = await decodeJpeg(jpeg);
         const image = cache ? await undistortImageData(raw, cache) : raw;
         if (cancelled) return;
+        setBitmapDate(frameDates.current.get(jpeg) ?? null);
         setBitmap({ width: image.width, height: image.height, rgba: new Uint8ClampedArray(image.data) });
       } catch {
         // Keep the picture already on screen.
@@ -776,6 +791,7 @@ function DesktopApp() {
     body: string,
     bodyAt: Rigid,
     views: readonly TuneView[],
+    lagMs?: number,
   ): Promise<boolean> {
     if (!selected) return false;
     const generation = searchRef.current;
@@ -784,7 +800,7 @@ function DesktopApp() {
       const res = await fetch(`/api/extrinsic?camera=${encodeURIComponent(selected)}`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(serializeExtrinsic(pose, rms, width, height, savedAt, body, bodyAt, views)),
+        body: JSON.stringify({...serializeExtrinsic(pose, rms, width, height, savedAt, body, bodyAt, views), lagMs}),
       });
       if (res.status === 409) {
         setActionNotice("That rigid body is already on another camera.");
@@ -1040,7 +1056,11 @@ function DesktopApp() {
           {phoneUrls.map((url, index) => <PhoneUrl key={url} url={url} place={placeLabel(index, phoneUrls.length)} />)}
         </details>}
         <p className="count">Cameras</p>
-        <a href="/phone.html?usb" target="_blank" rel="noopener">Connect USB webcam</a>
+        <a href="/phone.html?usb" target="_blank" rel="noopener"
+          onClick={event=>{
+            event.preventDefault();
+            window.open("/phone.html?usb","_blank","popup,noopener,width=720,height=620");
+          }}>Connect USB webcam</a>
         {links.length === 0 ? (
           <p className="status">No camera connected.</p>
         ) : (
@@ -1056,91 +1076,101 @@ function DesktopApp() {
             ))}
           </select>
         )}
-        {selected && <RegionPicker key={selected} camera={selected} image={bitmap} recording={recording} />}
-        {selected && cache && bitmap && !recording && !freeze &&
-          <WandPanel key={selected+cache.savedAt+bitmap.width+"x"+bitmap.height}
-            image={bitmap} cache={cache} markers={markers} samples={samples} initialBody={extrinsic?.body ?? ""}
-            save={(pose,rms,w,h,body,at) => writeExtrinsic(pose,rms,w,h,body,at,[])}/>}
-        <label><input type="checkbox" checked={defer} disabled={recording}
-          onChange={e => setDefer(e.target.checked)} /> Bake later</label>
-        <details>
+        <section className="take-tools" aria-label="Calibration">
+          <h3>Calibration</h3>
+          {selected && cache && bitmap && !recording && !saving && !freeze &&
+            <WandPanel key={selected+cache.savedAt+bitmap.width+"x"+bitmap.height}
+              image={bitmap} cache={cache} markers={markers} samples={samples} initialBody={extrinsic?.body ?? ""}
+              date={bitmapDate}
+              save={(pose,rms,w,h,body,at,ms) => writeExtrinsic(pose,rms,w,h,body,at,[],ms)}/>}
+          <div className="actions">
+            <button type="button" onClick={spaceSync} disabled={bitmap === null}>
+              Space sync
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActionNotice(null);
+                clearAttempt();
+                setBodyPick(null);
+                cancelSearch();
+                dispatch({ type: "undo" });
+              }}
+              disabled={!buttons.undo}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActionNotice(null);
+                clearAttempt();
+                setBodyPick(null);
+                cancelSearch();
+                dispatch({ type: "reset" });
+              }}
+              disabled={!buttons.reset}
+            >
+              Reset
+            </button>
+            <button type="button" onClick={cancelPairing} disabled={!buttons.cancel}>
+              Cancel
+            </button>
+            <button type="button" onClick={() => void calibrate()} disabled={!buttons.calibrate}>
+              Calibrate
+            </button>
+            <button type="button" onClick={() => void dropView()} disabled={!buttons.dropView}>
+              Drop view
+            </button>
+            {bodyPick ? (
+              <button type="button" onClick={() => void confirmBody()} disabled={!buttons.ok}>
+                OK
+              </button>
+            ) : null}
+          </div>
+          <p className="count">Circles {phase.pixels.length}</p>
+          {clickable ? <p className="count">Radius {radius}</p> : null}
+          {cacheReady && cache === null && shown ? <p className="status">No calibration yet.</p> : null}
+          {sizeMismatch ? <p className="status">Saved pose is for a different image size.</p> : null}
+          {phase.kind === "collecting" && phase.notice ? <p className="status">{phase.notice}</p> : null}
+          {actionNotice ? <p className="status">{actionNotice}</p> : null}
+          {extrinsic?.body && !bodyPick ? <p className="count">Camera body {extrinsic.body}</p> : null}
+          {extrinsic && extrinsic.views.length > 0 ? <p className="count">Views {extrinsic.views.length}</p> : null}
+        </section>
+        <section className="take-tools" aria-label="Recording">
+          <h3>Recording</h3>
+          {selected && <RegionPicker key={selected} camera={selected} image={bitmap} recording={recording || !!saving} />}
+          <label><input type="checkbox" checked={defer} disabled={recording || saving}
+            onChange={e => setDefer(e.target.checked)} /> Bake later</label>
+        </section>
+        <details className="take-tools">
           <summary>Bake saved recording</summary>
           <form onSubmit={async e => {
             e.preventDefault();
             const form = new FormData(e.currentTarget);
             const file = form.get("sidecar");
             if (!(file instanceof File) || !file.size) return;
+            setBaking(true);
             try {
               const saved = JSON.parse(await file.text());
-              setStatus("Baking " + saved.file);
+              setExportNote("Baking " + saved.file);
               const result = await fetch("/api/takes", { method: "POST", headers: {"content-type":"application/json"},
                 body: JSON.stringify({...saved, bake:true, crop:form.has("crop"),
-                  undistort:form.has("straight"), overlays:form.has("layers")}) });
+                  undistort:crop || straight, overlays:form.has("layers")}) });
               const reply = await result.json();
               if (!result.ok || reply.look === false) throw Error("Bake failed. Check the clip and lens calibration.");
-              setStatus(reply.output ? "Saved " + reply.output : "No changes selected. Original preserved.");
-            } catch (err) { setStatus(err instanceof Error ? err.message : "Could not bake take."); }
+              setExportNote(reply.output ? "Saved " + reply.output : "No changes selected. Original preserved.");
+            } catch (err) { setExportNote(err instanceof Error ? err.message : "Could not bake take."); }
+            finally { setBaking(false); }
           }}>
-            <input name="sidecar" aria-label="Saved take JSON" type="file" accept=".json" required style={{maxWidth:"100%"}}/>
-            <label><input name="straight" type="checkbox" defaultChecked/> Correct distortion</label>
-            <label><input name="crop" type="checkbox" defaultChecked/> Crop to region</label>
+            <input name="sidecar" aria-label="Saved take JSON" type="file" accept=".json" required onChange={() => setExportNote("")}/>
+            <label><input name="straight" type="checkbox" checked={crop || straight} disabled={crop} onChange={e => setStraight(e.target.checked)}/> Correct distortion</label>
+            <label><input name="crop" type="checkbox" checked={crop} onChange={e => setCrop(e.target.checked)}/> Crop to region</label>
             <label><input name="layers" type="checkbox" defaultChecked/> Draw overlays</label>
-            <button disabled={recording}>Bake take</button>
+            <button disabled={recording || saving || baking}>{baking ? "Baking…" : "Bake take"}</button>
+            {exportNote && <p className="status" role="status">{exportNote}</p>}
           </form>
         </details>
-        <div className="actions">
-          <button type="button" onClick={spaceSync} disabled={bitmap === null}>
-            Space sync
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActionNotice(null);
-              clearAttempt();
-              setBodyPick(null);
-              cancelSearch();
-              dispatch({ type: "undo" });
-            }}
-            disabled={!buttons.undo}
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActionNotice(null);
-              clearAttempt();
-              setBodyPick(null);
-              cancelSearch();
-              dispatch({ type: "reset" });
-            }}
-            disabled={!buttons.reset}
-          >
-            Reset
-          </button>
-          <button type="button" onClick={cancelPairing} disabled={!buttons.cancel}>
-            Cancel
-          </button>
-          <button type="button" onClick={() => void calibrate()} disabled={!buttons.calibrate}>
-            Calibrate
-          </button>
-          <button type="button" onClick={() => void dropView()} disabled={!buttons.dropView}>
-            Drop view
-          </button>
-          {bodyPick ? (
-            <button type="button" onClick={() => void confirmBody()} disabled={!buttons.ok}>
-              OK
-            </button>
-          ) : null}
-        </div>
-        <p className="count">Circles {phase.pixels.length}</p>
-        {clickable ? <p className="count">Radius {radius}</p> : null}
-        {cacheReady && cache === null && shown ? <p className="status">No calibration yet.</p> : null}
-        {sizeMismatch ? <p className="status">Saved pose is for a different image size.</p> : null}
-        {phase.kind === "collecting" && phase.notice ? <p className="status">{phase.notice}</p> : null}
-        {actionNotice ? <p className="status">{actionNotice}</p> : null}
-        {extrinsic?.body && !bodyPick ? <p className="count">Camera body {extrinsic.body}</p> : null}
-        {extrinsic && extrinsic.views.length > 0 ? <p className="count">Views {extrinsic.views.length}</p> : null}
         <div className="layers">
           <label className="tune">
             <span>

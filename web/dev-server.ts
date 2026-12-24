@@ -24,6 +24,7 @@ import {
   replaceCamera,
   serializeCameraStore,
   type StoredCamera,
+  validLag,
 } from "./src/cameras";
 import { natNetFrame } from "./src/natnet";
 import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
@@ -277,6 +278,10 @@ async function route(
     sendJson(res, 200, { httpsPort: ctx.tlsPort, addresses: ctx.hosts, invite: ctx.invite });
     return;
   }
+  if (path === "/api/clock" && req.method === "GET") {
+    sendJson(res, 200, {date:Date.now()});
+    return;
+  }
   if (path === "/api/cameras" && req.method === "GET") {
     const cameras = await withCameras(async (stored) => ({ cameras: null, result: cameraSummaries(stored) }));
     sendJson(res, 200, { cameras });
@@ -518,7 +523,7 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   const cameraPath = join(capturesDir, take.file);
   const log = relay.takes.get(take.takeId);
   let sidecar = {
-    calibration: log ? await log.snapshot : take.camera ? await cameraSnapshot(take.camera) : undefined,
+    calibration: undefined as StoredCamera | undefined,
     width: take.width, height: take.height, glyphPx: take.glyphPx, camera: take.camera, look: take.look,
     undistort: take.undistort, crop: take.crop, overlays: take.overlays, painted: take.painted,
     takeId: take.takeId,
@@ -541,6 +546,8 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   } catch (error) {
     if (!isEnoent(error)) throw error;
     await stat(cameraPath);
+    sidecar.calibration = log ? await log.snapshot : take.camera ? await cameraSnapshot(take.camera) : undefined;
+    if (sidecar.calibration && sidecar.calibration.id !== take.camera) return "conflict";
     await writeSidecar(path, sidecar);
   }
   relay.takes.delete(take.takeId);
@@ -575,7 +582,7 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
         frame,
         width,
         height,
-        serverDate + (onPhone - phoneDate),
+        serverDate + (onPhone - phoneDate) - (sidecar.calibration?.lagMs ?? 0),
         model,
         extrinsic,
         looks,
@@ -585,7 +592,11 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
         take.glyphPx,
       );
     }, roi);
-    return lookApplied ? output : false;
+    if (!lookApplied) return false;
+    await writeSidecar(join(capturesDir, output) + ".json", {
+      source: take.file, takeId: take.takeId, exportSettings: { undistort: correct, roi: roi ?? null, overlays: overlay },
+    });
+    return output;
   }
   return null;
 }
@@ -713,7 +724,8 @@ async function putExtrinsic(req: IncomingMessage, res: ServerResponse, camera: s
     if (bodyTaken(stored, camera, saved.body ?? null)) return { cameras: null, result: true };
     const prev = stored.find((item) => item.id === camera);
     return {
-      cameras: replaceCamera(stored, { id: camera, cache: prev?.cache ?? null, extrinsic: saved }),
+      cameras: replaceCamera(stored, { id: camera, cache: prev?.cache ?? null, extrinsic: saved,
+        lagMs: isRecord(value) && validLag(value.lagMs) ? value.lagMs : undefined }),
       result: false,
     };
   });
@@ -733,7 +745,7 @@ async function deleteExtrinsic(res: ServerResponse, camera: string | null, relay
   const cleared = await withCameras(async (stored) => {
     const prev = stored.find((item) => item.id === camera);
     if (!prev) return { cameras: null, result: false };
-    return { cameras: replaceCamera(stored, { id: camera, cache: prev.cache, extrinsic: null }), result: true };
+    return { cameras: replaceCamera(stored, { id: camera, cache: prev.cache, extrinsic: null, lagMs: undefined }), result: true };
   });
   if (!cleared) {
     sendJson(res, 404, { error: "no camera" });
@@ -885,11 +897,14 @@ function accept(relay: Relay, socket: WebSocket, phoneOnly: boolean) {
           link.saving = route.note.saving;
           link.saveError = route.note.saveError;
           if (route.note.recording === true && route.note.takeId) {
-            // shortcut: server time minus this phone date includes one network delay, replace with a fitted clock if dots lag the motion.
             const phoneDate = route.note.date ?? Date.now();
-            const serverDate = Date.now();
+            const serverDate = route.note.serverDate && Math.abs(Date.now()-route.note.serverDate)<2000
+              ? route.note.serverDate : Date.now();
+            const snapshot = cameraSnapshot(link.camera);
+            // Preserve a failed read for finalizeTake without an unhandled rejection during recording.
+            void snapshot.catch(error => console.error("Camera snapshot unavailable", error));
             relay.takes.set(route.note.takeId, {
-              snapshot: cameraSnapshot(link.camera),
+              snapshot,
               phoneDate,
               serverDate,
               markers: seedMarkers(relay, serverDate),

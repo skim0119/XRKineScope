@@ -116,9 +116,10 @@ dialog.wand {
   max-width: min(92vw, 1040px);
   width: max-content;
   max-height: 92vh;
-  background: #171a1c;
-  color: #f2f2ed;
-  border: 1px solid #606368;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
   padding: 16px;
 }
 .wand::backdrop { background: #000a; }
@@ -131,8 +132,17 @@ dialog.wand {
   margin-bottom: 10px;
 }
 .wand canvas { display: block; width: auto; max-width: 100%; max-height: 52vh; margin: auto; }
+.wand canvas[hidden] { display:none; }
 .wand p { color: inherit; font-size: 14px; line-height: 1.4; }
 .aside .wand select { width: auto; }
+.wand .sweep-option {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+.wand .sweep-option:hover:not(:disabled) { background: var(--surface-hover); }
+.wand .sweep-option:disabled { opacity: 1; color: var(--text-muted); }
+.wand .experimental { color: var(--warning); font-size: 13px; }
 
 .camera {
   margin: 0;
@@ -495,6 +505,56 @@ button.capture.stop:focus-visible {
 .aside .count {
   flex-basis: auto;
   align-self: stretch;
+}
+
+.take-tools {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+section.take-tools, .take-tools form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.take-tools h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.take-tools summary {
+  cursor: pointer;
+  line-height: 32px;
+  color: var(--accent-hover);
+}
+
+.take-tools form { margin: 8px 0; }
+.take-tools input[type="file"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  font-size: 14px;
+}
+.take-tools > button, .take-tools form button { justify-content: center; }
+.take-tools label:has(input[type="checkbox"]) {
+  font-size: 15px;
+  color: var(--text);
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.take-tools input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .layers {

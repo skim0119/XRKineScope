@@ -258,6 +258,10 @@ it("retains take history after a failed save and replays concurrent and later re
     phone.send(JSON.stringify({ role: "phone", camera }));
     phone.send(JSON.stringify({ recording: true, date: 42, takeId }));
     await waitForRecordingState(camera, true);
+    const region = await fetch(`http://127.0.0.1:${httpPort}/api/region?camera=${camera}`, {
+      method:"PUT", body:JSON.stringify({x:0,y:0,width:.5,height:.5}),
+    });
+    expect(region.status).toBe(200);
     mkdirSync(sidecar + ".tmp");
     expect((await post()).status).toBe(500);
     rmdirSync(sidecar + ".tmp");
@@ -268,6 +272,7 @@ it("retains take history after a failed save and replays concurrent and later re
     }
     const saved = readFileSync(sidecar, "utf8");
     expect(JSON.parse(saved)).toMatchObject({ phoneDate: 42, takeId });
+    expect(JSON.parse(saved).calibration.roi).toBeUndefined();
     expect((await post()).status).toBe(200);
     expect((await post("22345678-1234-4123-8123-123456789abc")).status).toBe(409);
     expect(readFileSync(sidecar, "utf8")).toBe(saved);

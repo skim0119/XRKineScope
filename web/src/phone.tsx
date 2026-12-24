@@ -83,6 +83,7 @@ function PhoneApp() {
   const stillRef = useRef<HTMLCanvasElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const frameWatch = useRef<number | null>(null);
+  const offset = useRef<number | null>(null);
   const linkRef = useRef<WebSocket | null>(null);
   const usb = location.protocol === "http:" && new URLSearchParams(location.search).has("usb");
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -286,6 +287,32 @@ function PhoneApp() {
     if (!playing || !cameraRef.current) return undefined;
     let alive = true;
     let sending = false;
+    // Use the same callback epoch for registration and recorded media timestamps.
+    let frameDate = 0;
+    const source = videoRef.current;
+    let handle: number | undefined;
+    function presented() {
+      frameDate = Date.now();
+      if (alive) handle = source?.requestVideoFrameCallback?.(presented);
+    }
+    handle = source?.requestVideoFrameCallback?.(presented);
+    async function syncClock() {
+      let best = 60;
+      for (let i=0; alive && i<5; i++) {
+        const before = Date.now();
+        try {
+          const reply = await fetch("/api/clock", {cache:"no-store"});
+          const {date} = await reply.json();
+          const after = Date.now();
+          if (alive && Number.isFinite(date) && after-before < best) {
+            best = after-before;
+            offset.current = date - (after+before)/2;
+          }
+        } catch { return; }
+      }
+    }
+    void syncClock();
+    const clockTimer = window.setInterval(syncClock, 30000);
     let named = false;
     let socket: WebSocket | null = null;
     let retry = 0;
@@ -405,7 +432,7 @@ function PhoneApp() {
     };
     syncShot.current = sendStill;
     const timer = window.setInterval(() => {
-      if (!alive || sending || hold || document.hidden) return;
+      if (!alive || sending || hold || (!usb && document.hidden)) return;
       const recorder = recorderRef.current;
       const recording = recorder !== null && recorder.state !== "inactive";
       if (!previewDue(recording, performance.now() - sentAt)) return;
@@ -414,11 +441,15 @@ function PhoneApp() {
       if (!named || !ws || ws.readyState !== WebSocket.OPEN || !video || video.videoWidth === 0) return;
       sending = true;
       sentAt = performance.now();
+      const previewDate = frameDate && offset.current !== null ? frameDate+offset.current : null;
       void captureJpeg(video, 0.7, PREVIEW_LONG_SIDE, preview)
         .then((blob) => {
           if (!blob || !alive || ws.readyState !== WebSocket.OPEN) return;
           return blob.arrayBuffer().then((bytes) => {
-            if (alive && ws.readyState === WebSocket.OPEN) ws.send(bytes);
+            if (alive && ws.readyState === WebSocket.OPEN) {
+              if (previewDate) ws.send(JSON.stringify({previewDate}));
+              ws.send(bytes);
+            }
           });
         })
         .finally(() => {
@@ -497,6 +528,9 @@ function PhoneApp() {
       alive = false;
       window.clearInterval(timer);
       window.clearInterval(waitTimer);
+      window.clearInterval(clockTimer);
+      if (handle !== undefined) source?.cancelVideoFrameCallback(handle);
+      offset.current = null;
       syncShot.current = () => undefined;
       window.clearTimeout(retry);
       window.clearTimeout(restoreTimer);
@@ -812,7 +846,8 @@ function PhoneApp() {
       return;
     }
     watchFrames(video, stamps);
-    tell({ recording: true, date: startedDate, takeId });
+    tell({ recording: true, date: startedDate, takeId,
+      serverDate: offset.current === null ? undefined : startedDate + offset.current });
   }
 
   async function toggleRecord() {
