@@ -29,6 +29,7 @@ import { natNetFrame } from "./src/natnet";
 import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
 import { bakeFrames } from "./src/burn";
+import { validRegion } from "./src/region";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
 import { textRoute, type CaptureCommand, type PictureLook } from "./src/control";
 import { dateForMediaTime, mediaTimeAt, parseTake, type TakeRequest, type TimedMarkers } from "./src/overlay";
@@ -95,6 +96,7 @@ export function vrpnPort(): string {
 }
 
 type TakeLog = {
+  snapshot: Promise<StoredCamera>;
   phoneDate: number;
   serverDate: number;
   markers: TimedMarkers[];
@@ -283,6 +285,25 @@ async function route(
     sendJson(res, 400, { error: "bad camera" });
     return;
   }
+  if (path === "/api/region" && camera && req.method === "GET") {
+    sendJson(res, 200, { roi: (await cameraSnapshot(camera)).roi ?? null });
+    return;
+  }
+  if (path === "/api/region" && camera && req.method === "PUT") {
+    let roi: unknown;
+    try { roi = JSON.parse((await readBody(req)).toString("utf8")); } catch { roi = undefined; }
+    if (roi !== null && !validRegion(roi)) {
+      sendJson(res, 400, { error: "Invalid region" });
+      return;
+    }
+    const region = roi;
+    await withCameras(async stored => {
+      const prev = stored.find(item => item.id === camera);
+      return { cameras: replaceCamera(stored, { id: camera, cache: null, extrinsic: null, ...prev, roi: region }), result: true };
+    });
+    sendJson(res, 200, { roi });
+    return;
+  }
   if (path === "/api/calibration" && req.method === "GET") {
     const cache = camera ? await calibrationFor(camera) : await readCalibration();
     sendJson(res, 200, { cache });
@@ -443,6 +464,7 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   const cameraPath = join(capturesDir, take.file);
   const log = relay.takes.get(take.takeId);
   let sidecar = {
+    calibration: log ? await log.snapshot : take.camera ? await cameraSnapshot(take.camera) : undefined,
     ...(!take.bake && {
       width: take.width, height: take.height, glyphPx: take.glyphPx, camera: take.camera, look: take.look,
     }),
@@ -474,8 +496,8 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
   // Leave lookApplied unset so posting the sidecar to /api/takes can bake it later.
   if (!take.bake) return null;
   const { markers, looks, scenes, phoneDate, serverDate } = sidecar;
-  const cache = take.camera ? await calibrationFor(take.camera) : await readCalibration();
-  const extrinsicFile = take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
+  const cache = sidecar.calibration ? sidecar.calibration.cache : take.camera ? await calibrationFor(take.camera) : await readCalibration();
+  const extrinsicFile = sidecar.calibration ? sidecar.calibration.extrinsic : take.camera ? await extrinsicFor(take.camera) : await readExtrinsic();
   const extrinsic = extrinsicFile ? parseExtrinsic(extrinsicFile) : null;
   let lookApplied: boolean | null = null;
   if (!take.painted && takeNeedsBake(take.look, looks, markers, scenes, extrinsic)) {
@@ -687,6 +709,12 @@ async function writeCameraFile(cameras: readonly StoredCamera[]): Promise<void> 
   await rename(camerasTmpPath, camerasPath);
 }
 
+function cameraSnapshot(id: string): Promise<StoredCamera> {
+  return withCameras(async stored => ({
+    cameras: null, result: stored.find(c => c.id === id) ?? { id, cache: null, extrinsic: null },
+  }));
+}
+
 async function calibrationFor(id: string): Promise<ReturnType<typeof parseCalibrationCache>> {
   return withCameras(async (stored) => {
     const found = stored.find((item) => item.id === id);
@@ -789,6 +817,7 @@ function accept(relay: Relay, socket: WebSocket, phoneOnly: boolean) {
             const phoneDate = route.note.date ?? Date.now();
             const serverDate = Date.now();
             relay.takes.set(route.note.takeId, {
+              snapshot: cameraSnapshot(link.camera),
               phoneDate,
               serverDate,
               markers: seedMarkers(relay, serverDate),

@@ -1,9 +1,11 @@
 import { parseExtrinsic, serializeExtrinsic, type ExtrinsicFile } from "./anchors";
 import { parseCalibrationCache, type CalibrationCache } from "./session";
+import { validRegion, type Region } from "./region";
 
 const CAMERA_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type StoredCamera = {
+  readonly roi?: Region | null;
   readonly id: string;
   readonly cache: CalibrationCache | null;
   readonly extrinsic: ExtrinsicFile | null;
@@ -48,9 +50,11 @@ export function parseCameraStore(value: unknown): StoredCamera[] | null {
         parsed.savedAt,
         parsed.body,
         parsed.bodyAt,
+        parsed.views,
       );
     }
-    cameras.push({ id, cache, extrinsic });
+    if (item.roi != null && !validRegion(item.roi)) return null;
+    cameras.push({ id, cache, extrinsic, ...(item.roi ? { roi: item.roi } : {}) });
   }
   return cameras;
 }
@@ -61,7 +65,7 @@ export function serializeCameraStore(cameras: readonly StoredCamera[]): { camera
       const item: { id: string; cache?: CalibrationCache; extrinsic?: ExtrinsicFile } = { id: camera.id };
       if (camera.cache) item.cache = camera.cache;
       if (camera.extrinsic) item.extrinsic = camera.extrinsic;
-      return item as StoredCamera;
+      return camera.roi ? { ...item, roi: camera.roi } as StoredCamera : item as StoredCamera;
     }),
   };
 }
@@ -70,7 +74,7 @@ export function replaceCamera(cameras: readonly StoredCamera[], next: StoredCame
   const index = cameras.findIndex((camera) => camera.id === next.id);
   if (index < 0) return [...cameras, next];
   const copy = cameras.slice();
-  copy[index] = next;
+  copy[index] = { ...copy[index], ...next };
   return copy;
 }
 

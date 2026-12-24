@@ -197,6 +197,10 @@ it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("defers baking until t
   const dir = join(dataDir, "captures", "batch");
   mkdirSync(dir, { recursive: true });
   const clip = join(dir, "clip-2.mp4");
+  const url = `http://127.0.0.1:${httpPort}/api/region?camera=batch`;
+  const roi = { x: 0.25, y: 0, width: 0.5, height: 1 };
+  expect((await fetch(url, { method: "PUT", body: JSON.stringify({ ...roi, x: 1 }) })).status).toBe(400);
+  expect((await fetch(url, { method: "PUT", body: JSON.stringify(roi) })).ok).toBe(true);
   expect(spawnSync("ffmpeg", ["-f", "lavfi", "-i", "color=s=32x32:d=0.2", clip]).status).toBe(0);
   const raw = readFileSync(clip);
   const post = async (body: string) => {
@@ -206,10 +210,12 @@ it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("defers baking until t
   };
   expect(await post(JSON.stringify({
     file: "batch/clip-2.mp4", takeId: "12345678-1234-4123-8123-123456789abd",
-    startedDate: 1, width: 32, height: 32, frames: [], bake: false,
+    startedDate: 1, width: 32, height: 32, frames: [], bake: false, camera: "batch",
     contrast: 0.5, opacity: 1, debug: false, stream: false,
   }))).toMatchObject({ look: null });
   expect(readFileSync(clip)).toEqual(raw);
+  await fetch(url, { method: "PUT", body: "null" });
+  expect(JSON.parse(readFileSync(join(dir, "clip-2.json"), "utf8")).calibration.roi).toEqual(roi);
   expect(await post(readFileSync(join(dir, "clip-2.json"), "utf8"))).toMatchObject({ look: true });
   expect(readFileSync(clip + ".raw")).toEqual(raw);
 });

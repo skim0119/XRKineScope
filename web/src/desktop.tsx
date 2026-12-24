@@ -2,6 +2,7 @@ import { create as createQr } from "qrcode";
 import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { unpackFrame, type CameraSummary } from "./cameras";
+import { RegionPicker } from "./RegionPicker";
 import {
   MIN_ANCHORS,
   MAX_TUNE_VIEWS,
@@ -1044,6 +1045,7 @@ function DesktopApp() {
             ))}
           </select>
         )}
+        {selected && <RegionPicker key={selected} camera={selected} image={bitmap} recording={recording} />}
         <div className="actions">
           <button type="button" onClick={spaceSync} disabled={bitmap === null}>
             Space sync
