@@ -818,7 +818,7 @@ function DesktopApp() {
     setExtrinsic({ pose, rms, width, height, savedAt, body, bodyAt, views });
     setSaved((current) => {
       const rest = current.filter((camera) => camera.id !== selected);
-      return [...rest, { id: selected, body }];
+      return [...rest, { ...current.find(c => c.id === selected), id: selected, body }];
     });
     return true;
   }
@@ -881,7 +881,7 @@ function DesktopApp() {
         return;
       }
       setExtrinsic(null);
-      setSaved((current) => current.map((camera) => (camera.id === selected ? { id: camera.id, body: null } : camera)));
+      setSaved((current) => current.map((camera) => (camera.id === selected ? { ...camera, body: null } : camera)));
       setActionNotice("Dropped the saved view.");
       return;
     }
@@ -1507,7 +1507,8 @@ async function readJson(res: Response): Promise<unknown> {
 }
 
 function cameraLabel(id: string, cameras: readonly CameraSummary[]): string {
-  return cameras.find((camera) => camera.id === id)?.body ?? id;
+  const camera = cameras.find(c => c.id === id);
+  return camera?.displayName ?? camera?.body ?? id;
 }
 
 function motionGlanceText(
@@ -1532,7 +1533,8 @@ function summariesFrom(value: unknown): CameraSummary[] {
   const cameras: CameraSummary[] = [];
   for (const item of value.cameras) {
     if (!isRecord(item) || typeof item.id !== "string") return [];
-    cameras.push({ id: item.id, body: typeof item.body === "string" ? item.body : null });
+    cameras.push({ id: item.id, body: typeof item.body === "string" ? item.body : null,
+      displayName: typeof item.displayName === "string" ? item.displayName : undefined });
   }
   return cameras;
 }

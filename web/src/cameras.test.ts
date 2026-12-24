@@ -3,6 +3,7 @@ import { serializeExtrinsic } from "./anchors";
 import {
   bodyTaken,
   cameraIdFrom,
+  cameraSummaries,
   packFrame,
   parseCameraStore,
   replaceCamera,
@@ -41,6 +42,13 @@ function pose(body: string): StoredCamera["extrinsic"] {
     { rotation: { x: 0, y: 0, z: 0, w: 1 }, translation: [1, 2, 3] },
   );
 }
+
+it("preserves display names when a camera is recalibrated", () => {
+  const camera = { id:"lab", cache, extrinsic:pose("CamViewer") };
+  const updated = replaceCamera([{...camera, displayName:"Lab phone"}],camera);
+  const stored = parseCameraStore(serializeCameraStore(updated))!;
+  expect(cameraSummaries(stored)).toEqual([{id:"lab",displayName:"Lab phone",body:"CamViewer"}]);
+});
 
 it("keeps a camera id and rejects a second camera on the same rigid body", () => {
   expect(cameraIdFrom("phone-a", () => "other")).toBe("phone-a");

@@ -101,7 +101,7 @@ function PhoneApp() {
     } catch (error) { setError(errorText(error)); }
   }
   const [committed, setCommitted] = useState(() => usb ? "" : readStoredCamera());
-  const [knownCameras, setKnownCameras] = useState<string[]>([]);
+  const [knownCameras, setKnownCameras] = useState<Map<string,string>>(new Map());
   const cameraId = parseCameraId(committed);
   const cameraRef = useRef(cameraId ?? "");
   cameraRef.current = cameraId ?? "";
@@ -227,10 +227,10 @@ function PhoneApp() {
     void (async () => {
       try {
         const res = await fetch("/api/cameras");
-        const ids = res.ok ? cameraIdsFrom(await readJson(res)) : [];
+        const ids = res.ok ? cameraNamesFrom(await readJson(res)) : new Map<string,string>();
         if (!cancelled) setKnownCameras(ids);
       } catch {
-        if (!cancelled) setKnownCameras([]);
+        if (!cancelled) setKnownCameras(new Map());
       }
     })();
     return () => {
@@ -1091,7 +1091,7 @@ function PhoneApp() {
         }}
       >
         {playing && cameraId ? (
-          <p className="camera">{cameraId}</p>
+          <p className="camera">{knownCameras.get(cameraId) ?? cameraId}</p>
         ) : (
           <div className="identity">
             {usb && <>
@@ -1103,20 +1103,20 @@ function PhoneApp() {
                 </select>
               </label>
             </>}
-            {knownCameras.length > 0 ? (
+            {knownCameras.size > 0 ? (
               <label>
                 Existing
                 <select
                   aria-label="Existing IDs"
-                  value={knownCameras.includes(cameraName) ? cameraName : ""}
+                  value={knownCameras.has(cameraName) ? cameraName : ""}
                   onChange={(event) => {
                     if (event.target.value) commitName(event.target.value);
                   }}
                 >
                   <option value="">Choose</option>
-                  {knownCameras.map((id) => (
+                  {[...knownCameras].map(([id, name]) => (
                     <option key={id} value={id}>
-                      {id}
+                      {name}
                     </option>
                   ))}
                 </select>
@@ -1445,14 +1445,13 @@ function readStoredCamera(): string {
   }
 }
 
-function cameraIdsFrom(value: unknown): string[] {
-  if (!isRecord(value) || !Array.isArray(value.cameras)) return [];
-  const ids: string[] = [];
+function cameraNamesFrom(value: unknown): Map<string,string> {
+  const ids = new Map<string,string>();
+  if (!isRecord(value) || !Array.isArray(value.cameras)) return ids;
   for (const item of value.cameras) {
-    if (!isRecord(item)) return [];
+    if (!isRecord(item)) continue;
     const id = parseCameraId(item.id);
-    if (!id) return [];
-    ids.push(id);
+    if (id) ids.set(id, typeof item.displayName === "string" ? item.displayName : id);
   }
   return ids;
 }

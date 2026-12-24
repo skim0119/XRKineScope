@@ -5,6 +5,7 @@ import { validRegion, type Region } from "./region";
 const CAMERA_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export type StoredCamera = {
+  readonly displayName?: string;
   readonly lagMs?: number;
   readonly roi?: Region | null;
   readonly id: string;
@@ -12,7 +13,7 @@ export type StoredCamera = {
   readonly extrinsic: ExtrinsicFile | null;
 };
 
-export type CameraSummary = { readonly id: string; readonly body: string | null };
+export type CameraSummary = { readonly id: string; readonly body: string | null; readonly displayName?: string };
 
 export function parseCameraId(value: unknown): string | null {
   if (typeof value !== "string" || !CAMERA_ID.test(value)) return null;
@@ -57,6 +58,7 @@ export function parseCameraStore(value: unknown): StoredCamera[] | null {
     if (item.roi != null && !validRegion(item.roi)) return null;
     if (item.lagMs !== undefined && !validLag(item.lagMs)) return null;
     cameras.push({ id, cache, extrinsic, ...(item.roi ? { roi: item.roi } : {}),
+      ...(typeof item.displayName === "string" && item.displayName.trim() ? { displayName: item.displayName.trim() } : {}),
       ...(validLag(item.lagMs) ? {lagMs:item.lagMs} : {}) });
   }
   return cameras;
@@ -69,6 +71,7 @@ export function serializeCameraStore(cameras: readonly StoredCamera[]): { camera
       if (camera.cache) item.cache = camera.cache;
       if (camera.extrinsic) item.extrinsic = camera.extrinsic;
       return { ...item, ...(camera.roi ? {roi:camera.roi} : {}),
+        ...(camera.displayName ? { displayName: camera.displayName } : {}),
         ...(camera.lagMs !== undefined ? {lagMs:camera.lagMs} : {}) } as StoredCamera;
     }),
   };
@@ -92,7 +95,9 @@ export function bodyTaken(cameras: readonly StoredCamera[], id: string, body: st
 }
 
 export function cameraSummaries(cameras: readonly StoredCamera[]): CameraSummary[] {
-  return cameras.map((camera) => ({ id: camera.id, body: camera.extrinsic?.body ?? null }));
+  return cameras.map(({ id, displayName, extrinsic }) => ({
+    id, body: extrinsic?.body ?? null, ...(displayName ? { displayName } : {}),
+  }));
 }
 
 export function packFrame(camera: string, jpeg: Uint8Array): Uint8Array {
