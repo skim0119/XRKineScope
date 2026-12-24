@@ -2,7 +2,7 @@ import { buildDevicePages, deviceApi, devicePairing, loadDevicePairing, localCon
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { createReadStream, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -33,7 +33,7 @@ import { validRegion, type Region } from "./src/region";
 import { rectifier } from "./src/rectify";
 import { lensOnFrame } from "./src/overlay";
 import { paintTakeFrame, takeNeedsBake, type TimedLook, type TimedScene } from "./src/compose";
-import { textRoute, type CaptureCommand, type PictureLook } from "./src/control";
+import { textRoute, type CameraLink, type SaveState, type CaptureCommand, type PictureLook } from "./src/control";
 import { dateForMediaTime, mediaTimeAt, parseTake, type TakeRequest, type TimedMarkers } from "./src/overlay";
 import { replacedPhoneCode } from "./src/link";
 import { parseCalibrationCache, type CalibrationCache } from "./src/session";
@@ -106,7 +106,7 @@ type TakeLog = {
   scenes: TimedScene[];
 };
 
-type PhoneLink = {
+type PhoneLink = SaveState & {
   camera: string;
   recording: boolean;
   takeId: string | null;
@@ -336,6 +336,10 @@ async function route(
     await writeCapture(req, res, "clip", camera);
     return;
   }
+  if (path === "/api/usb-chunk" && req.method === "POST" && camera && localController(req)) {
+    await usbChunk(req, res, camera);
+    return;
+  }
   if (path === "/api/takes" && req.method === "POST") {
     await putTake(req, res, ctx.relay);
     return;
@@ -430,6 +434,52 @@ async function writeCapture(
       : `clip-${Date.now()}.${clipExtension(headerValue(req.headers["content-type"]))}`;
   await writeFile(join(dir, name), body);
   sendJson(res, 200, { file: `${camera}/${name}` });
+}
+
+// Only the loopback workstation accepts chunks. Keep interrupted captures as .part.
+async function usbChunk(req: IncomingMessage, res: ServerResponse, camera: string) {
+  const query = new URL(req.url!, "http://localhost").searchParams;
+  const id = query.get("id") ?? "";
+  const offset = Number(query.get("offset"));
+  const ext = clipExtension(headerValue(req.headers["content-type"]));
+  if (!/^\d{13,18}$/.test(id) || !Number.isSafeInteger(offset) || offset < 0 || ext === "bin") {
+    sendJson(res, 400, { error: "Bad USB chunk" });
+    return;
+  }
+  const file = camera + "/clip-" + id + "." + ext;
+  const dest = join(capturesDir, file);
+  const part = dest + ".part";
+  const bytes = await readBody(req);
+  await mkdir(join(capturesDir, camera), {recursive:true});
+  if (query.has("finish")) {
+    if (!offset || (await stat(part)).size !== offset) {
+      sendJson(res, 409, {error:"Incomplete recording"});
+      return;
+    }
+    await rename(part, dest);
+    sendJson(res, 200, {file});
+    return;
+  }
+  if (!offset) {
+    try { await stat(dest); sendJson(res, 409, {error:"Clip exists"}); return; }
+    catch (err) { if (!isEnoent(err)) throw err; }
+  }
+  const handle = await open(part, offset ? "r+" : "wx");
+  try {
+    if ((await handle.stat()).size !== offset || !bytes.length) {
+      sendJson(res, 409, {error:"Unexpected chunk offset"});
+      return;
+    }
+    let written = 0;
+    while (written < bytes.length) {
+      const result = await handle.write(bytes, written, bytes.length-written, offset+written);
+      if (!result.bytesWritten) throw Error("No space for camera recording");
+      written += result.bytesWritten;
+    }
+    sendJson(res, 200, {offset:offset+written});
+  } finally {
+    await handle.close();
+  }
 }
 
 async function putTake(req: IncomingMessage, res: ServerResponse, relay: Relay): Promise<void> {
@@ -832,6 +882,8 @@ function accept(relay: Relay, socket: WebSocket, phoneOnly: boolean) {
         const link = relay.phones.get(socket);
         if (link && typeof route.note.recording === "boolean") {
           link.recording = route.note.recording;
+          link.saving = route.note.saving;
+          link.saveError = route.note.saveError;
           if (route.note.recording === true && route.note.takeId) {
             // shortcut: server time minus this phone date includes one network delay, replace with a fitted clock if dots lag the motion.
             const phoneDate = route.note.date ?? Date.now();
@@ -900,31 +952,27 @@ function bindPhone(relay: Relay, socket: WebSocket, camera: string) {
 }
 
 function sendRoster(relay: Relay) {
-  const text = JSON.stringify({ cameras: linkedCameras(relay).map(({ id, recording }) => ({ id, recording })) });
+  const text = JSON.stringify({ cameras: linkedCameras(relay).map(({ takeId, ...camera }) => camera) });
   for (const desktop of relay.desktops) {
     if (desktop.readyState !== WebSocket.OPEN) continue;
     desktop.send(text);
   }
 }
 
-function linkedCameras(relay: Relay): { id: string; recording: boolean; takeId: string | null }[] {
-  const cameras: { id: string; recording: boolean; takeId: string | null }[] = [];
+type LinkedCamera = CameraLink & { takeId: string | null };
+function linkedCameras(relay: Relay): LinkedCamera[] {
+  const cameras: LinkedCamera[] = [];
   const seen = new Set<string>();
   for (const link of relay.phones.values()) {
     if (seen.has(link.camera)) continue;
     seen.add(link.camera);
-    cameras.push({ id: link.camera, recording: link.recording, takeId: link.takeId });
+    cameras.push({ id: link.camera, recording: link.recording, takeId: link.takeId,
+      saving: link.saving, saveError: link.saveError });
   }
   return cameras;
 }
 
-function recordingStatus(relay: Relay, camera: string | null): {
-  serverDate: number;
-  cameras: { id: string; recording: boolean; takeId: string | null }[];
-  camera: string | null;
-  recording: boolean | null;
-  takeId: string | null;
-} {
+function recordingStatus(relay: Relay, camera: string | null) {
   const cameras = linkedCameras(relay);
   const picked = camera ? cameras.find((item) => item.id === camera) : cameras.length === 1 ? cameras[0] : undefined;
   return {
@@ -932,6 +980,8 @@ function recordingStatus(relay: Relay, camera: string | null): {
     cameras,
     camera: picked?.id ?? camera,
     recording: picked ? picked.recording : null,
+    saving: picked ? !!picked.saving : null,
+    saveError: picked?.saveError ?? null,
     takeId: picked?.takeId ?? null,
   };
 }
@@ -969,6 +1019,10 @@ async function postRecording(
     return;
   }
   const wantRecord = command === "record_start";
+  if (target.saving) {
+    sendJson(res, 409, { error: "Camera is saving", camera: target.id, saving: true });
+    return;
+  }
   if (target.recording === wantRecord) {
     sendJson(res, 200, {
       ok: true,

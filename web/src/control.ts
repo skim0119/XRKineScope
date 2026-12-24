@@ -2,9 +2,15 @@ import { parseCameraId } from "./cameras";
 
 export type CaptureCommand = "photo" | "record" | "record_start" | "record_stop" | "sync";
 
-export type CameraLink = { readonly id: string; readonly recording: boolean };
+export type SaveState = { saving?: boolean; saveError?: string };
+export type CameraLink = SaveState & { readonly id: string; readonly recording: boolean };
 
-export type CaptureNote = {
+function saveState(value: Record<string, unknown>): SaveState {
+  if (value.saving === true) return { saving: true };
+  return typeof value.saveError === "string" ? { saveError: value.saveError.slice(0, 256) } : {};
+}
+
+export type CaptureNote = SaveState & {
   status?: string;
   recording?: boolean;
   date?: number;
@@ -179,7 +185,7 @@ export function parseCameraLinks(text: string): readonly CameraLink[] | null {
     const id = parseCameraId(item.id);
     if (!id || seen.has(id) || typeof item.recording !== "boolean") return null;
     seen.add(id);
-    links.push({ id, recording: item.recording });
+    links.push({ id, recording: item.recording, ...saveState(item) });
   }
   return links;
 }
@@ -189,7 +195,7 @@ export function parseNote(text: string): CaptureNote | null {
   if (!value) return null;
   const note: CaptureNote = {};
   if (typeof value.status === "string") note.status = value.status;
-  if (typeof value.recording === "boolean") note.recording = value.recording;
+  if (typeof value.recording === "boolean") Object.assign(note, { recording: value.recording }, saveState(value));
   if (typeof value.date === "number" && Number.isFinite(value.date)) note.date = value.date;
   if (typeof value.takeId === "string" && value.takeId.length > 0 && value.takeId.length < 80) note.takeId = value.takeId;
   if (value.camera !== undefined) {

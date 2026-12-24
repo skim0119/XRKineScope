@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { parseCommand } from "../src/control";
 import WebSocket from "ws";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -184,8 +184,13 @@ it("starts and stops recording through the HTTP API", async () => {
   expect(await stopped.json()).toMatchObject({ changed: true, command: "record_stop", camera: "lab-cam" });
   const stopCommand = await readUntil(phoneBox, (text) => jsonCommand(text) === "record_stop");
   expect(JSON.parse(stopCommand)).toEqual({ command: "record_stop" });
-  phone.send(JSON.stringify({ recording: false }));
+  phone.send(JSON.stringify({ recording: false, saving: true }));
   await waitForRecordingState("lab-cam", false);
+  const endpoint = `http://127.0.0.1:${httpPort}/api/recording`;
+  expect(await readJson(endpoint)).toMatchObject({ saving: true });
+  expect((await fetch(endpoint + "/start", { method: "POST" })).status).toBe(409);
+  phone.send(JSON.stringify({ recording: false, saveError: "Disk full" }));
+  await vi.waitFor(async () => expect(await readJson(endpoint)).toMatchObject({ saving: false, saveError: "Disk full" }));
   const next = await fetch(`http://127.0.0.1:${httpPort}/api/recording/start?camera=lab-cam&bake=false`, { method: "POST" });
   expect(next.status).toBe(200);
   const deferred = await readUntil(phoneBox, (text) => jsonCommand(text) === "record_start");
@@ -223,6 +228,17 @@ it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("defers baking until t
   expect(readFileSync(join(dir,"clip-2.json"),"utf8")).toBe(saved);
   expect(spawnSync("ffprobe", ["-v","error","-show_entries","stream=width,height","-of","csv=p=0",join(dir,"clip-2.crop-overlay.mp4")],
     { encoding: "utf8" }).stdout.trim()).toBe("16,32");
+});
+
+it("streams USB chunks in order and refuses stale offsets", async () => {
+  const send = (offset: number, body?: string) => fetch(
+    `http://127.0.0.1:${httpPort}/api/usb-chunk?camera=usb&id=1234567891234&offset=${offset}${body ? "" : "&finish"}`,
+    {method:"POST", body, headers:{"content-type":"video/webm"}});
+  expect((await send(0,"abc")).ok).toBe(true);
+  expect((await send(2,"bad")).status).toBe(409);
+  expect((await send(3,"def")).ok).toBe(true);
+  const result = await (await send(6)).json();
+  expect(readFileSync(join(dataDir,"captures",result.file),"utf8")).toBe("abcdef");
 });
 
 it("retains take history after a failed save and replays concurrent and later retries", async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
+import { UsbWriter } from "./usb";
 import {
   cameraRequests,
   frameFits,
@@ -14,7 +15,7 @@ import {
   SYNC_LONG_SIDE,
 } from "./camera";
 import { phoneReconnectMs } from "./link";
-import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type CaptureCommand, type PictureLook } from "./control";
+import { AXIS_M, FIN_M, MARKER_PX, parseCommand, parseLook, type CaptureNote, type SaveState, type CaptureCommand, type PictureLook } from "./control";
 import { parseCloud, parseExtrinsic, projectDistorted, type Extrinsic, type Marker } from "./anchors";
 import { formatMocap, formatMotion, joinMotion, motionSample } from "./motion";
 import {
@@ -83,8 +84,22 @@ function PhoneApp() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const frameWatch = useRef<number | null>(null);
   const linkRef = useRef<WebSocket | null>(null);
-  const [cameraName, setCameraName] = useState(readStoredCamera);
-  const [committed, setCommitted] = useState(readStoredCamera);
+  const usb = location.protocol === "http:" && new URLSearchParams(location.search).has("usb");
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [device, setDevice] = useState("");
+  const [cameraName, setCameraName] = useState(() => usb ? "" : readStoredCamera());
+  async function listCameras() {
+    try {
+      let list = await navigator.mediaDevices.enumerateDevices();
+      if (!list.some(d => d.kind === "videoinput" && d.label)) {
+        const stream = await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+        stream.getTracks().forEach(track => track.stop());
+        list = await navigator.mediaDevices.enumerateDevices();
+      }
+      setDevices(list.filter(d => d.kind === "videoinput" && d.deviceId));
+    } catch (error) { setError(errorText(error)); }
+  }
+  const [committed, setCommitted] = useState(() => usb ? "" : readStoredCamera());
   const [knownCameras, setKnownCameras] = useState<string[]>([]);
   const cameraId = parseCameraId(committed);
   const cameraRef = useRef(cameraId ?? "");
@@ -96,6 +111,8 @@ function PhoneApp() {
   cacheRef.current = session.cache;
   const [playing, setPlaying] = useState(false);
   const [recording, setRecording] = useState(false);
+  const saveRef = useRef<SaveState>({});
+  const [save, setSave] = useState<SaveState>({});
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [loadSettled, setLoadSettled] = useState(false);
@@ -286,7 +303,7 @@ function PhoneApp() {
         ws.send(JSON.stringify({ role: "phone", camera: cameraRef.current }));
         named = true;
         const recorder = recorderRef.current;
-        ws.send(JSON.stringify({ recording: recorder !== null && recorder.state !== "inactive" }));
+        ws.send(JSON.stringify({ recording: recorder !== null, ...saveRef.current }));
       };
       ws.onmessage = (event) => {
         if (typeof event.data !== "string") return;
@@ -608,13 +625,17 @@ function PhoneApp() {
     const video = videoRef.current;
     if (!video) return;
     let lastError: unknown = null;
-    for (const request of cameraRequests) {
+    const requests = usb ? [{
+      video: { deviceId: {exact:device}, width:{ideal:1920}, height:{ideal:1080} },
+      minShort:0, minLong:0,
+    }] : cameraRequests;
+    for (const request of requests) {
       let stream: MediaStream;
       try {
         // shortcut: ideal 60 is dropped when that size has no 60 fps mode, pick a 60 fps size once the lens matches it.
         stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
-          video: { ...request.video, frameRate: { ideal: 60 } },
+          video: { ...request.video, frameRate: { ideal: usb ? 30 : 60 } },
         });
       } catch (caught) {
         lastError = caught;
@@ -723,7 +744,7 @@ function PhoneApp() {
   }
 
   async function startRecord(bake = true) {
-    if (isRecording()) return;
+    if (recorderRef.current || saveRef.current.saving) return;
     const video = videoRef.current;
     const cache = session.cache;
     if (!video || !cache) {
@@ -756,19 +777,35 @@ function PhoneApp() {
       return;
     }
     const chunks: Blob[] = [];
+    const sourceId = cameraRef.current;
+    const writer = usb ? new UsbWriter(sourceId, startedDate) : null;
     recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) chunks.push(event.data);
+      if (!event.data.size) return;
+      if (writer) writer.append(event.data, recorder.mimeType, () => {
+        tell({status:"USB recording interrupted. Check capture storage."});
+        if (recorder.state !== "inactive") recorder.stop();
+      });
+      else chunks.push(event.data);
     };
-    recorder.onstop = () => {
+    recorder.onstop = async () => {
       stopFrameWatch();
       recorderRef.current = null;
-      tell({ recording: false });
-      const blob = new Blob(chunks, { type: recorder.mimeType || "application/octet-stream" });
-      void postClip(blob, { bake, takeId, startedDate, width, height, frameRate, frames: stamps });
+      tell({ recording: false, saving: true, status: "Saving…" });
+      const take = { bake, takeId, startedDate, width, height, frameRate, frames: stamps };
+      try {
+        const file = writer ? await writer.finish() :
+          await postClip(new Blob(chunks, { type: recorder.mimeType || "application/octet-stream" }), sourceId);
+        await finalizeClip(file, take, sourceId);
+        tell({ recording: false, status: "Saved the camera clip." });
+      } catch (caught) {
+        const message = errorText(caught);
+        tell({ recording: false, saveError: message, status: message });
+      }
     };
     recorderRef.current = recorder;
     try {
-      recorder.start();
+      if (writer) recorder.start(1000);
+      else recorder.start();
     } catch (caught) {
       recorderRef.current = null;
       tell({ status: errorText(caught) });
@@ -802,51 +839,39 @@ function PhoneApp() {
     frameWatch.current = null;
   }
 
-  function tell(note: { status?: string; recording?: boolean; date?: number; takeId?: string }) {
+  function tell(note: CaptureNote) {
     if (typeof note.status === "string") setStatus(note.status);
-    if (typeof note.recording === "boolean") setRecording(note.recording);
+    if (typeof note.recording === "boolean") {
+      saveRef.current = { saving: note.saving, saveError: note.saveError };
+      setSave(saveRef.current);
+      setRecording(note.recording);
+    }
     const ws = linkRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify(note));
   }
 
-  async function postClip(blob: Blob, take: TakeUpload) {
-    if (blob.size === 0) {
-      tell({ status: "Could not save the clip." });
-      return;
-    }
-    try {
-      const res = await fetch(captureUrl("clips", cameraRef.current), {
-        method: "POST",
-        headers: { "content-type": blob.type || "application/octet-stream" },
-        body: blob,
-      });
-      const saved = res.ok ? fileFrom(await readJson(res)) : null;
-      if (!saved) {
-        tell({ status: "Could not save the clip." });
-        return;
-      }
-      const look = savedLook();
-      const noted = await fetch("/api/takes", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file: saved, ...take, camera: cameraRef.current, ...look, glyphPx: liveGlyphPx() }),
-      });
-      if (!noted.ok) throw new Error("Clip uploaded, but recording finalization failed.");
-      const body = await readJson(noted);
-      const data = isRecord(body) && typeof body.data === "string" ? body.data : null;
-      const baked = isRecord(body) ? body.look : null;
-      tell({
-        status:
-          baked === false
-            ? "Could not apply the picture look."
-            : data
-              ? "Saved clip with data."
-              : "Saved the camera clip.",
-      });
-    } catch (caught) {
-      tell({ status: errorText(caught) });
-    }
+  async function postClip(blob: Blob, camera: string) {
+    if (!blob.size) throw Error("Empty recording.");
+    const res = await fetch(captureUrl("clips", camera), {
+      method: "POST",
+      headers: { "content-type": blob.type || "application/octet-stream" },
+      body: blob,
+    });
+    const saved = res.ok ? fileFrom(await readJson(res)) : null;
+    if (!saved) throw Error("Could not save the clip.");
+    return saved;
+  }
+
+  async function finalizeClip(saved: string, take: TakeUpload, camera: string) {
+    const noted = await fetch("/api/takes", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: saved, ...take, camera, ...savedLook(), glyphPx: liveGlyphPx() }),
+    });
+    const body = await readJson(noted);
+    if (!noted.ok || !isRecord(body) || body.file !== saved) throw Error("Clip uploaded, but recording finalization failed.");
+    if (body.look === false) throw Error("Original saved. Could not bake the clip.");
   }
 
   function begin() {
@@ -967,7 +992,7 @@ function PhoneApp() {
     cameraRef.current = id;
     setStatus((current) => (current === "Enter an ID before calibration." ? null : current));
     try {
-      localStorage.setItem("xrk-camera", id);
+      if (!usb) localStorage.setItem("xrk-camera", id);
     } catch {
       // This visit can still use the id.
     }
@@ -1034,6 +1059,15 @@ function PhoneApp() {
           <p className="camera">{cameraId}</p>
         ) : (
           <div className="identity">
+            {usb && <>
+              <button type="button" onClick={listCameras}>Find webcams</button>
+              <label>Video input
+                <select value={device} onChange={e => setDevice(e.target.value)}>
+                  <option value="">Select a webcam</option>
+                  {devices.map(d => <option key={d.deviceId} value={d.deviceId}>{d.label}</option>)}
+                </select>
+              </label>
+            </>}
             {knownCameras.length > 0 ? (
               <label>
                 Existing
@@ -1091,7 +1125,7 @@ function PhoneApp() {
           role="switch"
           aria-label="Camera"
           checked={playing}
-          disabled={review !== null}
+          disabled={recording || save.saving || review !== null || (usb && !playing && (!device || !draftId))}
           onChange={(event) => {
             if (event.target.checked) void openCamera();
             else closeCamera();
@@ -1141,12 +1175,13 @@ function PhoneApp() {
             <button
               type="button"
               className={recording ? "capture stop" : "capture record"}
+              disabled={save.saving}
               onClick={toggleRecord}
             >
               <span className="capture-mark" aria-hidden="true" />
-              {recording ? "Stop" : "Record"}
+              {save.saving ? "Saving…" : recording ? "Stop" : "Record"}
             </button>
-            <button type="button" disabled={!loadSettled} onClick={begin}>
+            <button type="button" disabled={recording || save.saving || !loadSettled} onClick={begin}>
               Calibration
             </button>
           </>
@@ -1154,7 +1189,7 @@ function PhoneApp() {
         {session.kind === "capturing" ? <p className="count">Kept views {session.views.length}</p> : null}
         {"notice" in session && session.notice ? <p className="status">{session.notice}</p> : null}
         {error ? <p className="status">{error}</p> : null}
-        {status ? <p className="status">{status}</p> : null}
+        {save.saveError || status ? <p className="status">{save.saveError || status}</p> : null}
         {finding ? <p className="status">Finding corners.</p> : null}
       </div>
     </div>

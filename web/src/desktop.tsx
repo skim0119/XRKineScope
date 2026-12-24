@@ -163,7 +163,7 @@ function DesktopApp() {
   const circlesRef = useRef(0);
   circlesRef.current = phase.kind === "collecting" ? phase.pixels.length : 0;
   const shownFrame = selected ? (frames.get(selected) ?? null) : null;
-  const recording = links.find((link) => link.id === selected)?.recording ?? false;
+  const { recording = false, saving, saveError } = links.find((link) => link.id === selected) ?? {};
   const [defer, setDefer] = useState(false);
 
   useEffect(() => {
@@ -999,12 +999,13 @@ function DesktopApp() {
           <button
             type="button"
             className={recording ? "capture stop" : "capture record"}
+            disabled={saving}
             onClick={() => sendCommand("record")}
           >
             <span className="capture-mark" aria-hidden="true" />
-            {recording ? "Stop" : "Record"}
+            {saving ? "Saving…" : recording ? "Stop" : "Record"}
           </button>
-          {status ? <p className="status">{status}</p> : null}
+          {saveError || status ? <p className="status">{saveError || status}</p> : null}
         </div>
         {panelOpen ? null : (
           <button
@@ -1038,6 +1039,7 @@ function DesktopApp() {
           {phoneUrls.map((url, index) => <PhoneUrl key={url} url={url} place={placeLabel(index, phoneUrls.length)} />)}
         </details>}
         <p className="count">Cameras</p>
+        <a href="/phone.html?usb" target="_blank" rel="noopener">Connect USB webcam</a>
         {links.length === 0 ? (
           <p className="status">No camera connected.</p>
         ) : (
