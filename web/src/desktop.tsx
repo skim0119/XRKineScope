@@ -3,6 +3,7 @@ import { useEffect, useReducer, useRef, useState, type MouseEvent } from "react"
 import { createRoot } from "react-dom/client";
 import { unpackFrame, type CameraSummary } from "./cameras";
 import { RegionPicker } from "./RegionPicker";
+import { WandPanel } from "./WandPanel";
 import {
   MIN_ANCHORS,
   MAX_TUNE_VIEWS,
@@ -1056,6 +1057,10 @@ function DesktopApp() {
           </select>
         )}
         {selected && <RegionPicker key={selected} camera={selected} image={bitmap} recording={recording} />}
+        {selected && cache && bitmap && !recording && !freeze &&
+          <WandPanel key={selected+cache.savedAt+bitmap.width+"x"+bitmap.height}
+            image={bitmap} cache={cache} markers={markers} samples={samples} initialBody={extrinsic?.body ?? ""}
+            save={(pose,rms,w,h,body,at) => writeExtrinsic(pose,rms,w,h,body,at,[])}/>}
         <label><input type="checkbox" checked={defer} disabled={recording}
           onChange={e => setDefer(e.target.checked)} /> Bake later</label>
         <details>

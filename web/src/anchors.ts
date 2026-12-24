@@ -1486,7 +1486,7 @@ function rotate(rotation: Quaternion, point: Vec3): Vec3 {
   ];
 }
 
-function transformPoint(pose: Rigid, point: Vec3): Vec3 {
+export function transformPoint(pose: Rigid, point: Vec3): Vec3 {
   const rotated = rotate(pose.rotation, point);
   return [rotated[0] + pose.translation[0], rotated[1] + pose.translation[1], rotated[2] + pose.translation[2]];
 }
@@ -1522,13 +1522,13 @@ export function tuneOffset(
   return { pose: composeRigid(solved.pose, invertRigid(bodyAt)), rms: solved.rms, bodyAt };
 }
 
-function invertRigid(pose: Rigid): Rigid {
+export function invertRigid(pose: Rigid): Rigid {
   const rotation = { x: -pose.rotation.x, y: -pose.rotation.y, z: -pose.rotation.z, w: pose.rotation.w };
   const translation = rotate(rotation, [-pose.translation[0], -pose.translation[1], -pose.translation[2]]);
   return { rotation, translation };
 }
 
-function composeRigid(left: Rigid, right: Rigid): Rigid {
+export function composeRigid(left: Rigid, right: Rigid): Rigid {
   const rotated = rotate(left.rotation, right.translation);
   return {
     rotation: multiplyQuaternion(left.rotation, right.rotation),

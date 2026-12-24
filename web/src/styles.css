@@ -112,6 +112,28 @@ body,
   width: min(12rem, 100%);
 }
 
+dialog.wand {
+  max-width: min(92vw, 1040px);
+  width: max-content;
+  max-height: 92vh;
+  background: #171a1c;
+  color: #f2f2ed;
+  border: 1px solid #606368;
+  padding: 16px;
+}
+.wand::backdrop { background: #000a; }
+.wand header, .wand > div, .wand > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.wand canvas { display: block; width: auto; max-width: 100%; max-height: 52vh; margin: auto; }
+.wand p { color: inherit; font-size: 14px; line-height: 1.4; }
+.aside .wand select { width: auto; }
+
 .camera {
   margin: 0;
   color: var(--text);
