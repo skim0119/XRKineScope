@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
-import { bakePicture, blendOverlay, burnDots, paintDots } from "./burn";
+import { bakeFrames, bakePicture, blendOverlay, burnDots, packetFrames, paintDots } from "./burn";
 
 it("paints a dot into a frame", () => {
   const rgb = new Uint8Array(8 * 8 * 3);
@@ -13,6 +13,21 @@ it("paints a dot into a frame", () => {
 });
 
 const ffmpeg = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" });
+
+it.skipIf(ffmpeg.status !== 0)("retains packet gaps and keeps variable-rate exports on the source clock", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "xrk-variable-"));
+  const input = join(directory, "in.mp4"), output = join(directory, "out.mp4");
+  const made = spawnSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=20:d=1",
+    "-vf", "select='not(between(n,5,9))'", "-fps_mode", "vfr", "-bf", "0", input]);
+  expect(made.status).toBe(0);
+  const frames = await packetFrames(input, 1000);
+  expect(frames).toHaveLength(15);
+  expect(frames[5]).toEqual({ mediaTime: 0.5, date: 1500 });
+  expect(await bakeFrames(input, output, () => {})).toBe(true);
+  const baked = await packetFrames(output, 1000);
+  expect(baked).toHaveLength(15);
+  expect(baked[14].mediaTime).toBeCloseTo(14 / 15, 4);
+});
 
 it.skipIf(ffmpeg.status !== 0)("bakes contrast under debug ink and keeps the frame rate", async () => {
   for (const ext of ["mp4", "webm"]) {

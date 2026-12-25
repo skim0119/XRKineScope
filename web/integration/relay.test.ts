@@ -220,7 +220,11 @@ it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("defers baking until t
   }))).toMatchObject({ look: null });
   expect(readFileSync(clip)).toEqual(raw);
   await fetch(url, { method: "PUT", body: "null" });
-  expect(JSON.parse(readFileSync(join(dir, "clip-2.json"), "utf8")).calibration.roi).toEqual(roi);
+  const recorded = JSON.parse(readFileSync(join(dir, "clip-2.json"), "utf8"));
+  expect(recorded.calibration.roi).toEqual(roi);
+  expect(recorded.frameTimeSource).toBe("packet-pts-estimated-start");
+  expect(recorded.frames).toHaveLength(5);
+  expect(recorded.frames[4]).toEqual({ mediaTime: 0.16, date: 161 });
   expect(await post(readFileSync(join(dir, "clip-2.json"), "utf8"))).toMatchObject({ look: true });
   const saved = readFileSync(join(dir, "clip-2.json"), "utf8");
   expect(await post(JSON.stringify({...JSON.parse(saved), crop:false}))).toMatchObject({output:"batch/clip-2.overlay.mp4"});
@@ -271,7 +275,7 @@ it("retains take history after a failed save and replays concurrent and later re
       expect(await reply.json()).toEqual({ file, data: null, look: null });
     }
     const saved = readFileSync(sidecar, "utf8");
-    expect(JSON.parse(saved)).toMatchObject({ phoneDate: 42, takeId });
+    expect(JSON.parse(saved)).toMatchObject({ phoneDate: 42, takeId, frameTimeSource: "unavailable", frames: [] });
     expect(JSON.parse(saved).calibration.roi).toBeUndefined();
     expect((await post()).status).toBe(200);
     expect((await post("22345678-1234-4123-8123-123456789abc")).status).toBe(409);

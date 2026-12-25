@@ -46,7 +46,7 @@ export function lensOnFrame(cache: CalibrationCache, width: number, height: numb
   };
 }
 
-// shortcut: frame i is the first camera callback plus i/fps, read packet timestamps if the dots drift.
+// The bake decoder samples a constant-rate timeline anchored to the first timestamp.
 export function mediaTimeAt(stamps: readonly FrameStamp[], frame: number, fps: number): number {
   if (!(fps > 0) || frame < 0) return 0;
   const origin = stamps.length > 0 ? stamps[0].mediaTime : 0;

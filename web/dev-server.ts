@@ -29,7 +29,7 @@ import {
 import { natNetFrame } from "./src/natnet";
 import { forgetStream, rememberSample, sceneMessage, type SceneSample } from "./src/scene";
 import { poseMoved, VrpnSession, type VrpnPose } from "./src/vrpn";
-import { bakeFrames } from "./src/burn";
+import { bakeFrames, packetFrames } from "./src/burn";
 import { validRegion, type Region } from "./src/region";
 import { rectifier } from "./src/rectify";
 import { lensOnFrame } from "./src/overlay";
@@ -532,6 +532,7 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
     phoneDate: log?.phoneDate ?? take.startedDate,
     serverDate: log?.serverDate ?? take.startedDate,
     frameRate: take.frameRate,
+    frameTimeSource: "video-callback",
     frames: take.frames,
     markers: log?.markers ?? [],
     looks: log?.looks ?? [],
@@ -541,13 +542,17 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
     const saved = JSON.parse(await readFile(path, "utf8"));
     if (saved?.takeId !== take.takeId || saved.file !== take.file) return "conflict";
     sidecar = saved;
-    take = { ...take, frames: saved.frames, look: saved.look ?? take.look,
+    take = { ...take, look: saved.look ?? take.look,
       glyphPx: saved.glyphPx ?? take.glyphPx, painted: saved.painted ?? take.painted };
   } catch (error) {
     if (!isEnoent(error)) throw error;
     await stat(cameraPath);
     sidecar.calibration = log ? await log.snapshot : take.camera ? await cameraSnapshot(take.camera) : undefined;
     if (sidecar.calibration && sidecar.calibration.id !== take.camera) return "conflict";
+    if (!sidecar.frames.length) {
+      sidecar.frames = await packetFrames(cameraPath, sidecar.phoneDate);
+      sidecar.frameTimeSource = sidecar.frames.length ? "packet-pts-estimated-start" : "unavailable";
+    }
     await writeSidecar(path, sidecar);
   }
   relay.takes.delete(take.takeId);
@@ -577,7 +582,7 @@ async function finalizeTake(take: TakeRequest, relay: Relay, path: string): Prom
         rectify(frame);
       }
       if (!overlay) return;
-      const onPhone = dateForMediaTime(take.frames, mediaTimeAt(take.frames, index, fps), phoneDate);
+      const onPhone = dateForMediaTime(sidecar.frames, mediaTimeAt(sidecar.frames, index, fps), phoneDate);
       paintTakeFrame(
         frame,
         width,

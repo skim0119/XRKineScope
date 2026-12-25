@@ -1,7 +1,8 @@
 import { once } from "node:events";
 import { cropFilter, type Region } from "./region";
 import { rm } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import type { Pixel } from "./anchors";
 import { applyContrast } from "./tone";
 
@@ -32,6 +33,27 @@ export function paintDots(rgb: Uint8Array, width: number, height: number, dots: 
 }
 
 type VideoInfo = { width: number; height: number; rate: string; fps: number; frames: number };
+
+// Background camera windows can record without any presentation callbacks.
+// Packet PTS preserves gaps, but the wall-clock origin is only the start request.
+export async function packetFrames(file: string, start: number) {
+  try {
+    const { stdout } = await promisify(execFile)("ffprobe", [
+      "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+      "-of", "default=nw=1:nk=1", file,
+    ], { timeout: 15_000, maxBuffer: 8 * 1024 * 1024 });
+    const times = stdout.trim().split(/\s+/).filter(Boolean).map(Number);
+    if (!times.every(Number.isFinite) || times.length > 200_000) return [];
+    times.sort((a, b) => a - b);
+    return times.map(t => {
+      const mediaTime = t - times[0];
+      return { mediaTime, date: start + mediaTime * 1000 };
+    });
+  } catch {
+    // Raw recording must still work on a host without ffprobe.
+    return [];
+  }
+}
 
 export async function burnDots(
   input: string,
@@ -265,7 +287,8 @@ function transcode(
   roi?: Region | null,
 ): Promise<boolean> {
   return new Promise((resolve) => {
-    const decode = spawn("ffmpeg", ["-v", "error", "-i", input, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], {
+    // Raw pipes discard timestamps. Sample the input on the same clock as the encoder and overlays.
+    const decode = spawn("ffmpeg", ["-v", "error", "-i", input, "-vf", `fps=${info.rate}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const encode = spawn(
