@@ -65,8 +65,6 @@ export type SessionEvent =
   | { type: "solve-failed"; notice: string };
 
 export const MIN_VIEWS = 4;
-export const MAX_VIEWS = 30;
-export const MIN_SHIFT_PX = 15;
 
 export const DEFAULT_BOARD: BoardSpec = {
   innerCols: 9,
@@ -83,7 +81,6 @@ export const initialSession: Session = {
 const SHORT_STOP = "Need at least 4 different views. The saved calibration was kept.";
 const SIZE_CHANGED = "Camera size changed. Earlier views were dropped.";
 const TOO_CLOSE = "This view is too close to one already kept.";
-const FULL = "30 views are already kept.";
 const INCOMPLETE = "The frame does not have every inner corner.";
 
 export function reduceSession(session: Session, event: SessionEvent): Session {
@@ -176,9 +173,7 @@ function onAccept(session: Session, hit: FrameHit): Session {
   if (existing !== undefined && (existing.width !== hit.width || existing.height !== hit.height)) {
     return { ...session, views: [view], notice: SIZE_CHANGED };
   }
-  if (session.views.length >= MAX_VIEWS) return { ...session, notice: FULL };
-  const novel = session.views.every((stored) => meanDistance(corners, stored.corners) > MIN_SHIFT_PX);
-  if (!novel) return { ...session, notice: TOO_CLOSE };
+  if (duplicateView(view, session.views, session.board)) return { ...session, notice: TOO_CLOSE };
   return { ...session, views: [...session.views, view], notice: null };
 }
 
@@ -236,7 +231,27 @@ function fourViews(views: View[]): [View, View, View, View, ...View[]] {
   return [first, second, third, fourth, ...rest];
 }
 
-function meanDistance(left: Point[], right: Point[]): number {
+export function outline(view: View, board: BoardSpec) {
+  const { corners } = view;
+  const n = board.innerCols;
+  return [corners[0], corners[n - 1], corners[corners.length - 1], corners[corners.length - n]];
+}
+
+export function boardArea([a, b, c, d]: Point[]) {
+  return Math.abs((c.x - a.x) * (d.y - b.y) - (c.y - a.y) * (d.x - b.x)) / 2;
+}
+
+export function duplicateView(view: View, views: View[], board: BoardSpec) {
+  const points = outline(view, board);
+  const separation = Math.min(38, 0.15 * Math.sqrt(boardArea(points)));
+  const reversed = [...points.slice(2), ...points.slice(0, 2)];
+  return views.some(other => {
+    const prior = outline(other, board);
+    return Math.min(meanDistance(points, prior), meanDistance(reversed, prior)) <= separation;
+  });
+}
+
+export function meanDistance(left: Point[], right: Point[]): number {
   if (left.length === 0 || left.length !== right.length) return Number.POSITIVE_INFINITY;
   let sum = 0;
   for (let index = 0; index < left.length; index += 1) {

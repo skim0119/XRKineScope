@@ -343,7 +343,7 @@ function readQuads(cv: object, binary: object, trash: object[]): Point[][] {
     const polygon = readVec2(approx);
     if (polygon.length !== 4 || !convexQuad(polygon)) continue;
     const area = polygonArea(polygon);
-    if (area < 40) continue;
+    if (area < 25) continue;
     const sides = sideLengths(polygon);
     const shortest = Math.min(...sides);
     const longest = Math.max(...sides);
@@ -357,8 +357,20 @@ function cornersFromQuads(quads: Point[][], width: number, height: number, board
   const squares = (board.innerCols - 1) * (board.innerRows - 1);
   if (squares < 1 || quads.length < Math.max(4, Math.floor(squares / 4))) return null;
   const areas = quads.map((quad) => polygonArea(quad));
+  // A distant board can be smaller than most contours in a cluttered frame.
   const typical = median(areas);
   const imageArea = width * height;
+  const expected = imageArea * 0.01 / squares;
+  const scales = [typical];
+  if (expected < typical / 3 || expected > typical * 3) scales.push(expected);
+  for (const scale of scales) {
+    const points = gridAtScale(quads, imageArea, scale, board);
+    if (points) return points;
+  }
+  return null;
+}
+
+function gridAtScale(quads: Point[][], imageArea: number, typical: number, board: BoardSpec) {
   const kept = quads.filter((quad) => {
     const area = polygonArea(quad);
     return area <= imageArea * 0.2 && area >= typical * 0.35 && area <= typical * 3;

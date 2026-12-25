@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
 import { UsbWriter } from "./usb";
 import { LensStatus, readLens } from "./LensStatus";
+import { LensGuide } from "./LensGuide";
 import {
   cameraRequests,
   frameFits,
@@ -109,6 +110,7 @@ function PhoneApp() {
   const [lensFailed, setLensFailed] = useState(false);
   const [videoFrame, setVideoFrame] = useState<{ width: number; height: number } | null>(null);
   const [finding, setFinding] = useState(false);
+  const [automatic, setAutomatic] = useState(true);
   const [review, setReview] = useState<Review | null>(null);
   const [glance, setGlance] = useState<Glance>("off");
   const [lookGlance, setLookGlance] = useState<Glance>("off");
@@ -918,6 +920,7 @@ function PhoneApp() {
     if (session.kind !== "ready" || !loadSettled) return;
     setReview(null);
     setStatus(null);
+    setAutomatic(true);
     dispatch({ type: "start", board: session.cache?.board ?? DEFAULT_BOARD });
   }
 
@@ -959,11 +962,13 @@ function PhoneApp() {
   }
 
   function undo() {
+    setAutomatic(false);
     setStatus(null);
     dispatch({ type: "undo" });
   }
 
   function reset() {
+    setAutomatic(false);
     setReview(null);
     setStatus(null);
     dispatch({ type: "reset" });
@@ -1180,6 +1185,9 @@ function PhoneApp() {
       {shownGlance(glance, lookGlance) === "items" ? (
         <canvas ref={itemsRef} className="figures" role="img" aria-label="Debug figures" />
       ) : null}
+      {playing && !review && session.kind === "capturing" && videoRef.current &&
+        <LensGuide session={session} video={videoRef.current} automatic={automatic}
+          capture={captureJpeg} dispatch={dispatch} />}
       <div className="bar phone">
         {review ? (
           <>
@@ -1194,9 +1202,10 @@ function PhoneApp() {
           <p className="status">Solving.</p>
         ) : session.kind === "capturing" ? (
           <>
-            <button type="button" disabled={finding} onClick={() => void collect()}>
-              Collect
+            <button type="button" disabled={finding} onClick={() => setAutomatic(!automatic)}>
+              {automatic ? "Pause auto capture" : "Resume auto capture"}
             </button>
+            {!automatic && <button type="button" disabled={finding} onClick={() => void collect()}>Collect</button>}
             <button type="button" disabled={finding || session.views.length === 0} onClick={undo}>
               Undo
             </button>

@@ -88,6 +88,15 @@ it("does not store a second frame of the same pose", () => {
   expect(capturing.notice).toBe("This view is too close to one already kept.");
 });
 
+it("keeps more than 30 distinct lens views and rejects reversed duplicates", () => {
+  let session = start();
+  for (let x = 0; x < 400; x += 10) {
+    session = assertCapturing(reduceSession(session, { type: "accept", hit: hit(x) }));
+  }
+  const reversed = hit(0, 640, 480, grid(3, 2, 0).reverse());
+  expect(assertCapturing(reduceSession(session, { type: "accept", hit: reversed })).views).toHaveLength(40);
+});
+
 it("stores a frame shifted by more than 15 px", () => {
   let session = reduceSession(start(), { type: "accept", hit: hit(0) });
   session = reduceSession(session, { type: "accept", hit: hit(16) });

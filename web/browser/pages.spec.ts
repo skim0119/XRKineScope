@@ -428,6 +428,44 @@ async function sendMotion(page: Page): Promise<void> {
   });
 }
 
+test("auto capture keeps distant boards once per pose and maps coverage", async ({ page }) => {
+  await openPhone(page, "auto-lens");
+  await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280;
+    canvas.height = 720;
+    const ctx = canvas.getContext("2d")!;
+    const video = document.querySelector("video")!;
+    video.srcObject = canvas.captureStream(10);
+    // 8 × 5 inner intervals of 16 px cover 1.11% of this image.
+    setInterval(() => {
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "black";
+      const x = Number(video.dataset.left ?? 100);
+      for (let i = 0; i < 10; i++) for (let j = 0; j < 7; j++) {
+        if ((i + j) % 2 === 0) ctx.fillRect(x + 16 * i, 300 + 16 * j, 16, 16);
+      }
+    }, 100);
+  });
+  await page.getByRole("button", { name: "Calibration" }).click();
+  const dots = page.getByLabel("Lens coverage").locator("circle");
+  await expect(dots).toHaveCount(1);
+  await expect(page.getByText(/1\/9 areas · Move or tilt/)).toBeVisible();
+  await page.locator("video").evaluate(video => video.setAttribute("data-left", "900"));
+  await expect(dots).toHaveCount(2);
+  await expect(page.getByText(/2\/9 areas/)).toBeVisible();
+  await page.getByText("Pause auto capture").click();
+  await expect(page.getByRole("button", { name: "Collect" })).toBeVisible();
+  await page.getByText("Undo", { exact: true }).click();
+  await expect(dots).toHaveCount(1);
+  await page.getByText("Resume auto capture").click();
+  await expect(dots).toHaveCount(2);
+  await page.getByText("Reset", { exact: true }).click();
+  await expect(dots).toHaveCount(0);
+  await expect(page.getByText("Resume auto capture")).toBeVisible();
+});
+
 async function openPhone(page: Page, id: string): Promise<void> {
   await page.goto("/phone.html");
   await page.getByRole("switch", { name: "Camera" }).click();
