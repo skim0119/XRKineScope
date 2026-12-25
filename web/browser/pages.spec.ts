@@ -355,7 +355,7 @@ function widestMark(node: Element): number {
 }
 
 async function frameSize(page: Page): Promise<{ width: number; height: number }> {
-  const text = (await page.getByText(/\d+×\d+/).textContent()) ?? "";
+  const text = (await page.getByText(/^\d+×\d+/).textContent()) ?? "";
   const match = /(\d+)×(\d+)/.exec(text);
   if (!match) throw new Error("No camera size.");
   return { width: Number(match[1]), height: Number(match[2]) };
@@ -440,7 +440,7 @@ async function openPhone(page: Page, id: string): Promise<void> {
   await expect(page.getByRole("button", { name: "Take image" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Calibration" })).toBeEnabled();
-  await expect(page.getByText(/\d+×\d+/)).toBeVisible();
+  await expect(page.getByText(/^\d+×\d+/)).toBeVisible();
   await expect(page.getByLabel("Phone ID")).toHaveCount(0);
   await expect(page.getByLabel("Existing IDs")).toHaveCount(0);
   await expect(page.locator("p.camera")).toHaveText(id);

@@ -163,11 +163,11 @@ async function openPhone(page: Page, id: string): Promise<void> {
   await page.getByLabel("Phone ID").fill(id);
   await page.getByRole("switch", { name: "Camera" }).click();
   await expect(page.getByRole("button", { name: "Record" })).toBeVisible();
-  await expect(page.getByText(/\d+×\d+/)).toBeVisible();
+  await expect(page.getByText(/^\d+×\d+/)).toBeVisible();
 }
 
 async function frameSize(page: Page): Promise<{ width: number; height: number }> {
-  const text = (await page.getByText(/\d+×\d+/).textContent()) ?? "";
+  const text = (await page.getByText(/^\d+×\d+/).textContent()) ?? "";
   const match = /(\d+)×(\d+)/.exec(text);
   if (!match) throw new Error("No camera size.");
   return { width: Number(match[1]), height: Number(match[2]) };
