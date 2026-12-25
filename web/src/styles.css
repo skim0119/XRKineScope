@@ -144,6 +144,20 @@ dialog.wand {
 .wand .sweep-option:disabled { opacity: 1; color: var(--text-muted); }
 .wand .experimental { color: var(--warning); font-size: 13px; }
 
+.lens-status {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.lens-status.ok { color: var(--success); }
+.lens-status.warn { color: var(--warning); }
+.name .lens-status {
+  background: rgb(9 9 13 / 85%);
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
 .camera {
   margin: 0;
   color: var(--text);

@@ -39,7 +39,12 @@ test("records an explicitly selected webcam with a frozen region and manual cali
   await desktop.goto("/");
   await expect(desktop.getByRole("button", { name: "Space sync" })).toBeEnabled();
   const cameras = desktop.getByRole("combobox", { name: "Cameras" });
+  const lens = "Lens calibrated · 1920×1080 · 0.10 px RMS";
+  await expect(page.getByText(lens)).toBeVisible();
+  await expect(desktop.getByText(lens)).toBeVisible();
   await cameras.selectOption({ label: "No camera" });
+  await expect(desktop.getByText(lens)).toHaveCount(0);
+  await expect(page.getByText(lens)).toBeVisible();
   await expect(desktop.getByLabel("Phone picture")).toHaveCount(0);
   await expect(desktop.getByRole("button", { name: "Record", exact: true })).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "Camera" })).toBeChecked();

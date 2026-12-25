@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState, type MouseEvent as ReactMouseE
 import { createRoot } from "react-dom/client";
 import { parseCameraId } from "./cameras";
 import { UsbWriter } from "./usb";
+import { LensStatus, readLens } from "./LensStatus";
 import {
   cameraRequests,
   frameFits,
@@ -34,13 +35,10 @@ import { detectBoard, solveLens, undistortImageData } from "./detect";
 import {
   DEFAULT_BOARD,
   initialSession,
-  parseCalibrationCache,
   reduceSession,
   type CalibrationCache,
   type FrameHit,
   type Point,
-  type Session,
-  type SessionEvent,
 } from "./session";
 import "./styles.css";
 
@@ -56,7 +54,6 @@ function shownGlance(local: Glance, remote: Glance): Glance {
   return local !== "off" ? local : remote;
 }
 
-type AppEvent = SessionEvent | { type: "load-failed"; notice: string };
 type Review = { jpeg: ArrayBuffer; hit: FrameHit | null };
 type FrameStamp = { mediaTime: number; date: number };
 type TakeUpload = {
@@ -68,14 +65,6 @@ type TakeUpload = {
   frameRate: number | null;
   frames: FrameStamp[];
 };
-
-function reduceApp(session: Session, event: AppEvent): Session {
-  if (event.type === "load-failed") {
-    if (session.kind !== "ready") return session;
-    return { kind: "ready", cache: null, notice: event.notice };
-  }
-  return reduceSession(session, event);
-}
 
 function PhoneApp() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -107,7 +96,7 @@ function PhoneApp() {
   cameraRef.current = cameraId ?? "";
   const commands = useRef<(command: CaptureCommand, bake?: boolean) => void>(() => undefined);
   const syncShot = useRef<() => void>(() => undefined);
-  const [session, dispatch] = useReducer(reduceApp, initialSession);
+  const [session, dispatch] = useReducer(reduceSession, initialSession);
   const cacheRef = useRef(session.cache);
   cacheRef.current = session.cache;
   const [playing, setPlaying] = useState(false);
@@ -117,6 +106,8 @@ function PhoneApp() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [loadSettled, setLoadSettled] = useState(false);
+  const [lensFailed, setLensFailed] = useState(false);
+  const [videoFrame, setVideoFrame] = useState<{ width: number; height: number } | null>(null);
   const [finding, setFinding] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [glance, setGlance] = useState<Glance>("off");
@@ -250,6 +241,7 @@ function PhoneApp() {
     extrinsicRef.current = null;
     setInVolume(false);
     setLoadSettled(false);
+    setLensFailed(false);
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 5000);
     let cancelled = false;
@@ -257,8 +249,12 @@ function PhoneApp() {
       try {
         const res = await fetch(calibrationUrl(cameraId), { signal: controller.signal });
         if (!res.ok) throw new Error("Could not load the saved calibration.");
-        const cache = cacheFromBody(await readJson(res));
+        const cache = readLens(await readJson(res));
         if (!cancelled) dispatch({ type: "loaded", cache });
+      } catch {
+        if (!cancelled) setLensFailed(true);
+      }
+      try {
         const poseRes = await fetch(`/api/extrinsic?camera=${encodeURIComponent(cameraId)}`, { signal: controller.signal });
         const poseBody = poseRes.ok ? await readJson(poseRes) : null;
         const wrapped =
@@ -271,7 +267,7 @@ function PhoneApp() {
           refreshMotionGlance();
         }
       } catch {
-        if (!cancelled) dispatch({ type: "load-failed", notice: "Could not load the saved calibration." });
+        if (!cancelled) setStatus("Could not load camera pose.");
       } finally {
         window.clearTimeout(timer);
         if (!cancelled) setLoadSettled(true);
@@ -637,7 +633,11 @@ function PhoneApp() {
         return cache;
       })
       .then((cache) => {
-        if (!cancelled) dispatch({ type: "saved", cache });
+        if (!cancelled) {
+          setLensFailed(false);
+          dispatch({ type: "saved", cache });
+          tell({ lensSaved: true });
+        }
       })
       .catch((caught: unknown) => {
         if (cancelled) return;
@@ -692,6 +692,7 @@ function PhoneApp() {
       }
       const size = await videoSize(video);
       if (frameFits(size.width, size.height, request)) {
+        setVideoFrame(size);
         setPlaying(true);
         if (size.width > 0 && size.height > 0) {
           const fps = stream.getVideoTracks()[0]?.getSettings().frameRate;
@@ -1091,7 +1092,10 @@ function PhoneApp() {
         }}
       >
         {playing && cameraId ? (
-          <p className="camera">{knownCameras.get(cameraId) ?? cameraId}</p>
+          <>
+            <p className="camera">{knownCameras.get(cameraId) ?? cameraId}</p>
+            <LensStatus ready={loadSettled} failed={lensFailed} cache={session.cache} frame={videoFrame} />
+          </>
         ) : (
           <div className="identity">
             {usb && <>
@@ -1168,7 +1172,8 @@ function PhoneApp() {
         />
       </label>
       <div className="camera-layer">
-        <video ref={videoRef} className="fill" playsInline muted autoPlay />
+        <video ref={videoRef} className="fill" playsInline muted autoPlay
+          onResize={({ currentTarget }) => setVideoFrame({ width: currentTarget.videoWidth, height: currentTarget.videoHeight })} />
       </div>
       {playing ? <canvas ref={dataRef} className="figures" role="img" aria-label="Measured data" /> : null}
       {review ? <canvas ref={stillRef} className="still" aria-label="Collected frame" /> : null}
@@ -1243,11 +1248,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function fileFrom(value: unknown): string | null {
   if (!isRecord(value) || typeof value.file !== "string") return null;
   return value.file;
-}
-
-function cacheFromBody(value: unknown): CalibrationCache | null {
-  if (!isRecord(value) || !("cache" in value)) return null;
-  return parseCalibrationCache(value.cache);
 }
 
 function motionPermission(): (() => Promise<string>) | null {

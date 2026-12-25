@@ -52,7 +52,8 @@ import {
   type CaptureCommand,
 } from "./control";
 import { undistortImageData } from "./detect";
-import { parseCalibrationCache, type CalibrationCache } from "./session";
+import type { CalibrationCache } from "./session";
+import { LensStatus, readLens } from "./LensStatus";
 import { formatMocap, joinMotion } from "./motion";
 import { bodyPoses, parseSceneMessage, poseForBody, type SceneSample } from "./scene";
 import { applyContrast } from "./tone";
@@ -91,6 +92,8 @@ function DesktopApp() {
   const nextDate = useRef(new Map<string,number>());
   const [cache, setCache] = useState<CalibrationCache | null>(null);
   const [cacheReady, setCacheReady] = useState(false);
+  const [lensFailed, setLensFailed] = useState(false);
+  const [lensRevision, refreshLens] = useReducer(n => n + 1, 0);
   const [markers, setMarkers] = useState<readonly Marker[]>([]);
   const [samples, setSamples] = useState<readonly SceneSample[]>([]);
   const [showOrigin, setShowOrigin] = useState(true);
@@ -234,17 +237,20 @@ function DesktopApp() {
     let cancelled = false;
     setCache(null);
     setCacheReady(false);
+    setLensFailed(false);
     setExtrinsic(null);
     const query = `camera=${encodeURIComponent(selected)}`;
     void (async () => {
       try {
         const res = await fetch(`/api/calibration?${query}`);
-        const loaded = res.ok ? cacheFrom(await readJson(res)) : null;
+        if (!res.ok) throw Error("Could not load lens calibration");
+        const loaded = readLens(await readJson(res));
         if (cancelled) return;
         setCache(loaded);
         setCacheReady(true);
       } catch {
         if (cancelled) return;
+        setLensFailed(true);
         setCache(null);
         setCacheReady(true);
       }
@@ -262,7 +268,7 @@ function DesktopApp() {
     return () => {
       cancelled = true;
     };
-  }, [selected]);
+  }, [selected, lensRevision]);
 
   useEffect(() => {
     let alive = true;
@@ -325,6 +331,7 @@ function DesktopApp() {
           });
         }
         if (note.camera && note.camera !== selectedRef.current) return;
+        if (note.lensSaved) refreshLens();
         if (typeof note.status === "string") setStatus(note.status);
       };
       ws.onclose = () => {
@@ -1082,6 +1089,7 @@ function DesktopApp() {
         )}
         <section className="take-tools" aria-label="Calibration">
           <h3>Calibration</h3>
+          {selected && <LensStatus ready={cacheReady} failed={lensFailed} cache={cache} frame={bitmap} />}
           {selected && cache && bitmap && !recording && !saving && !freeze &&
             <WandPanel key={selected+cache.savedAt+bitmap.width+"x"+bitmap.height}
               image={bitmap} cache={cache} markers={markers} samples={samples} initialBody={extrinsic?.body ?? ""}
@@ -1134,7 +1142,6 @@ function DesktopApp() {
           </div>
           <p className="count">Circles {phase.pixels.length}</p>
           {clickable ? <p className="count">Radius {radius}</p> : null}
-          {cacheReady && cache === null && shown ? <p className="status">No calibration yet.</p> : null}
           {sizeMismatch ? <p className="status">Saved pose is for a different image size.</p> : null}
           {phase.kind === "collecting" && phase.notice ? <p className="status">{phase.notice}</p> : null}
           {actionNotice ? <p className="status">{actionNotice}</p> : null}
@@ -1541,11 +1548,6 @@ function summariesFrom(value: unknown): CameraSummary[] {
       displayName: typeof item.displayName === "string" ? item.displayName : undefined });
   }
   return cameras;
-}
-
-function cacheFrom(value: unknown): CalibrationCache | null {
-  if (!isRecord(value)) return null;
-  return parseCalibrationCache(value.cache);
 }
 
 function extrinsicFrom(value: unknown): Extrinsic | null {

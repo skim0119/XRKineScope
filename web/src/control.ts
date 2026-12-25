@@ -12,6 +12,7 @@ function saveState(value: Record<string, unknown>): SaveState {
 
 export type CaptureNote = SaveState & {
   previewDate?: number;
+  lensSaved?: true;
   serverDate?: number;
   status?: string;
   recording?: boolean;
@@ -209,7 +210,9 @@ export function parseNote(text: string): CaptureNote | null {
   }
   if (typeof value.motion === "string" && value.motion.length > 0 && value.motion.length <= 500) note.motion = value.motion;
   if (value.still === true) note.still = true;
-  if (note.previewDate === undefined && note.status === undefined && note.recording === undefined && note.motion === undefined && note.still !== true) return null;
+  if (value.lensSaved === true) note.lensSaved = true;
+  if (note.previewDate === undefined && note.status === undefined && note.recording === undefined &&
+      note.motion === undefined && !note.still && !note.lensSaved) return null;
   return note;
 }
 
