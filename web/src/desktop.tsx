@@ -1008,14 +1008,14 @@ function DesktopApp() {
             aria-hidden="true"
           />
         ))}
-        {shown || noCamera ? null : (
+        {shown ? null : (
           <div className={phoneUrls.length > 0 ? "wait links" : "wait"}>
             {phoneUrls.length > 0 ? (
               phoneUrls.map((url, index) => (
                 <PhoneUrl key={url} url={url} place={placeLabel(index, phoneUrls.length)} />
               ))
             ) : (
-              <p>Waiting for the phone picture.</p>
+              <p>{noCamera ? "No pairing address available. Check the network connection." : "Waiting for the phone picture."}</p>
             )}
           </div>
         )}
@@ -1061,7 +1061,7 @@ function DesktopApp() {
         <button type="button" disabled>
           VR arena (WIP)
         </button>
-        {(shown || noCamera) && <details>
+        {shown && <details>
           <summary>Pair another device</summary>
           {phoneUrls.map((url, index) => <PhoneUrl key={url} url={url} place={placeLabel(index, phoneUrls.length)} />)}
         </details>}

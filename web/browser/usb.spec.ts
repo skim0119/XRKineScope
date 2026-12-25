@@ -36,6 +36,9 @@ test("records an explicitly selected webcam with a frozen region and manual cali
   await expect(page.getByRole("switch", { name: "Camera" })).toBeChecked();
   await expect(page.getByText("usb-fixture", { exact: true })).toBeVisible();
   const desktop = await context.newPage();
+  await desktop.route("**/api/host", route => route.fulfill({
+    json: { addresses: ["192.0.2.1"], httpsPort: 443, invite: "test" },
+  }));
   await desktop.goto("/");
   await expect(desktop.getByRole("button", { name: "Space sync" })).toBeEnabled();
   const cameras = desktop.getByRole("combobox", { name: "Cameras" });
@@ -43,6 +46,8 @@ test("records an explicitly selected webcam with a frozen region and manual cali
   await expect(page.getByText(lens)).toBeVisible();
   await expect(desktop.getByText(lens)).toBeVisible();
   await cameras.selectOption({ label: "No camera" });
+  const pairing = desktop.getByRole("img", { name: /QR code for/ });
+  await expect(pairing).toBeVisible();
   await expect(desktop.getByText(lens)).toHaveCount(0);
   await expect(page.getByText(lens)).toBeVisible();
   await expect(desktop.getByLabel("Phone picture")).toHaveCount(0);
@@ -53,6 +58,7 @@ test("records an explicitly selected webcam with a frozen region and manual cali
   await expect.poll(videoTime).toBeGreaterThan(hiddenAt);
   await cameras.selectOption(camera);
   await expect(desktop.getByLabel("Phone picture")).toBeVisible();
+  await expect(pairing).toBeHidden();
   await desktop.getByText("CW500 calibration").click();
   await expect(desktop.getByRole("dialog")).toBeVisible();
   await desktop.getByRole("dialog").getByText("Close").click();
