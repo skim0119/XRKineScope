@@ -18,10 +18,43 @@ export async function detectBoard(jpeg: ArrayBuffer, board: BoardSpec): Promise<
     if (!ctx) throw new Error("Could not read the frame.");
     ctx.drawImage(bitmap, 0, 0);
     const image = ctx.getImageData(0, 0, width, height);
-    return findCorners(cv, image, board, width, height);
+    const native = findCorners(cv, image, board, width, height);
+    if (native && matchesChecks(image, native.corners, board)) return native;
+    // Large, softly focused checks can break into contours at native resolution.
+    // Retry with a smaller image, keeping calibration in original pixel coordinates.
+    const w = Math.round(width / 2), h = Math.round(height / 2);
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    const small = findCorners(cv, ctx.getImageData(0, 0, w, h), board, w, h);
+    if (!small) return null;
+    const corners = small.corners.map(({ x, y }) => ({
+      x: (x + 0.5) * width / w - 0.5, y: (y + 0.5) * height / h - 0.5,
+    }));
+    return matchesChecks(image, corners, board) ? { width, height, corners } : null;
   } finally {
     bitmap.close();
   }
+}
+
+// A lattice can include extrapolated corners. Verify alternating light and dark
+// quadrants in the original image before using those points for calibration.
+function matchesChecks(image: ImageData, points: Point[], board: BoardSpec) {
+  const n = board.innerCols;
+  let votes = 0;
+  for (const [i, p] of points.entries()) {
+    const col = i % n, row = Math.floor(i / n);
+    const dx = col === n - 1 ? -1 : 1;
+    const dy = row === board.innerRows - 1 ? -1 : 1;
+    const u = points[i + dx], v = points[i + dy * n];
+    function sample(a: number, b: number) {
+      const x = Math.round(p.x + (a * dx * (u.x - p.x) + b * dy * (v.x - p.x)) / 4);
+      const y = Math.round(p.y + (a * dx * (u.y - p.y) + b * dy * (v.y - p.y)) / 4);
+      if (x < 0 || y < 0 || x >= image.width || y >= image.height) return NaN;
+      return image.data[4 * (y * image.width + x) + 1];
+    }
+    const contrast = (sample(1, 1) + sample(-1, -1) - sample(1, -1) - sample(-1, 1)) / 2;
+    if (Math.abs(contrast) >= 20) votes += (row + col) % 2 ? -Math.sign(contrast) : Math.sign(contrast);
+  }
+  return Math.abs(votes) >= points.length * 0.93;
 }
 
 export async function solveLens(
@@ -357,12 +390,18 @@ function cornersFromQuads(quads: Point[][], width: number, height: number, board
   const squares = (board.innerCols - 1) * (board.innerRows - 1);
   if (squares < 1 || quads.length < Math.max(4, Math.floor(squares / 4))) return null;
   const areas = quads.map((quad) => polygonArea(quad));
-  // A distant board can be smaller than most contours in a cluttered frame.
-  const typical = median(areas);
   const imageArea = width * height;
-  const expected = imageArea * 0.01 / squares;
-  const scales = [typical];
-  if (expected < typical / 3 || expected > typical * 3) scales.push(expected);
+  // Try repeated square sizes even when background objects dominate the median.
+  const scales = [median(areas)];
+  const counts = new Map<number, number>();
+  for (const area of areas) {
+    const bin = Math.round(Math.log2(area));
+    counts.set(bin, (counts.get(bin) ?? 0) + 1);
+  }
+  for (const [bin, count] of counts) {
+    const scale = 2 ** bin;
+    if (count >= squares / 5 && scales.every(s => scale < s / 2 || scale > s * 2)) scales.push(scale);
+  }
   for (const scale of scales) {
     const points = gridAtScale(quads, imageArea, scale, board);
     if (points) return points;
@@ -382,8 +421,11 @@ function gridAtScale(quads: Point[][], imageArea: number, typical: number, board
     raw.push(...quad);
     sides.push(...sideLengths(quad));
   }
-  const clustered = clusterPoints(raw, median(sides) * 0.45);
-  return assembleInnerCorners(clustered, board.innerCols, board.innerRows);
+  const radius = median(sides) * 0.45;
+  const grid = assembleInnerCorners(clusterPoints(raw, radius), board.innerCols, board.innerRows);
+  if (grid || radius >= 4.5) return grid;
+  // The 3×3 dilation leaves a nearly fixed gap between diagonal checks.
+  return assembleInnerCorners(clusterPoints(raw, 4.5), board.innerCols, board.innerRows);
 }
 
 export function assembleInnerCorners(points: Point[], cols: number, rows: number): Point[] | null {

@@ -39,8 +39,9 @@ export function LensGuide({ session, video, automatic, capture, dispatch }: Prop
         setPolygon(points);
         const last = previous;
         previous = null;
-        if (!hit) setHint("Show the whole checkerboard");
-        else if (boardArea(points) < hit.width * hit.height * 0.01) setHint("Move a little closer");
+        if (!hit) setHint("No grid found · Keep all four edges visible");
+        else if (boardArea(points) < 8 ** 2 * (board.innerCols - 1) * (board.innerRows - 1))
+          setHint("Squares too small · Move closer");
         else if (views.length && (views[0].width !== hit.width || views[0].height !== hit.height))
           setHint("Frame size changed · Restore it or reset views");
         else if (duplicateView(hit, views, board)) setHint("Move or tilt the board");

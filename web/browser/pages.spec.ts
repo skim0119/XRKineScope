@@ -437,14 +437,15 @@ test("auto capture keeps distant boards once per pose and maps coverage", async 
     const ctx = canvas.getContext("2d")!;
     const video = document.querySelector("video")!;
     video.srcObject = canvas.captureStream(10);
-    // 8 × 5 inner intervals of 16 px cover 1.11% of this image.
+    // Start below the old 1% cutoff, then fill nearly the entire frame height.
     setInterval(() => {
       ctx.fillStyle = "white";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.fillStyle = "black";
       const x = Number(video.dataset.left ?? 100);
+      const step = Number(video.dataset.step ?? 10);
       for (let i = 0; i < 10; i++) for (let j = 0; j < 7; j++) {
-        if ((i + j) % 2 === 0) ctx.fillRect(x + 16 * i, 300 + 16 * j, 16, 16);
+        if ((i + j) % 2 === 0) ctx.fillRect(x + step * i, 360 - 3.5 * step + step * j, step, step);
       }
     }, 100);
   });
@@ -455,12 +456,18 @@ test("auto capture keeps distant boards once per pose and maps coverage", async 
   await page.locator("video").evaluate(video => video.setAttribute("data-left", "900"));
   await expect(dots).toHaveCount(2);
   await expect(page.getByText(/2\/9 areas/)).toBeVisible();
+  await page.locator("video").evaluate(video => {
+    video.setAttribute("data-left", "140");
+    video.setAttribute("data-step", "100");
+  });
+  await expect(dots).toHaveCount(3);
+  await expect(page.getByText(/3\/9 areas/)).toBeVisible();
   await page.getByText("Pause auto capture").click();
   await expect(page.getByRole("button", { name: "Collect" })).toBeVisible();
   await page.getByText("Undo", { exact: true }).click();
-  await expect(dots).toHaveCount(1);
-  await page.getByText("Resume auto capture").click();
   await expect(dots).toHaveCount(2);
+  await page.getByText("Resume auto capture").click();
+  await expect(dots).toHaveCount(3);
   await page.getByText("Reset", { exact: true }).click();
   await expect(dots).toHaveCount(0);
   await expect(page.getByText("Resume auto capture")).toBeVisible();
