@@ -38,6 +38,16 @@ test("records an explicitly selected webcam with a frozen region and manual cali
   const desktop = await context.newPage();
   await desktop.goto("/");
   await expect(desktop.getByRole("button", { name: "Space sync" })).toBeEnabled();
+  const cameras = desktop.getByRole("combobox", { name: "Cameras" });
+  await cameras.selectOption({ label: "No camera" });
+  await expect(desktop.getByLabel("Phone picture")).toHaveCount(0);
+  await expect(desktop.getByRole("button", { name: "Record", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Camera" })).toBeChecked();
+  const videoTime = () => page.locator("video").first().evaluate((video: HTMLVideoElement) => video.currentTime);
+  const hiddenAt = await videoTime();
+  await expect.poll(videoTime).toBeGreaterThan(hiddenAt);
+  await cameras.selectOption(camera);
+  await expect(desktop.getByLabel("Phone picture")).toBeVisible();
   await desktop.getByText("CW500 calibration").click();
   await expect(desktop.getByRole("dialog")).toBeVisible();
   await desktop.getByRole("dialog").getByText("Close").click();

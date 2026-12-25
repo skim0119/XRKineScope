@@ -81,7 +81,9 @@ type BodyPick = {
 function DesktopApp() {
   const [frames, setFrames] = useState<ReadonlyMap<string, ArrayBuffer>>(() => new Map());
   const [links, setLinks] = useState<readonly CameraLink[]>([]);
+  // null follows the first available camera. An empty value explicitly hides this window's preview.
   const [selected, setSelected] = useState<string | null>(null);
+  const noCamera = selected === "";
   const [saved, setSaved] = useState<readonly CameraSummary[]>([]);
   const [bitmap, setBitmap] = useState<RgbaImage | null>(null);
   const [bitmapDate, setBitmapDate] = useState<number|null>(null);
@@ -279,7 +281,7 @@ function DesktopApp() {
       ws.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer) {
           const unpacked = unpackFrame(event.data);
-          if (!unpacked) return;
+          if (!unpacked || selectedRef.current === "") return;
           const date = nextDate.current.get(unpacked.camera);
           nextDate.current.delete(unpacked.camera);
           if (date !== undefined) frameDates.current.set(unpacked.jpeg,date);
@@ -299,7 +301,8 @@ function DesktopApp() {
         const roster = parseCameraLinks(event.data);
         if (roster) {
           setLinks(roster);
-          setSelected((current) => (current && roster.some((link) => link.id === current) ? current : (roster[0]?.id ?? null)));
+          setSelected(current => current === "" || roster.some(link => link.id === current)
+            ? current : (roster[0]?.id ?? null));
           return;
         }
         const note = parseNote(event.data);
@@ -998,7 +1001,7 @@ function DesktopApp() {
             aria-hidden="true"
           />
         ))}
-        {shown ? null : (
+        {shown || noCamera ? null : (
           <div className={phoneUrls.length > 0 ? "wait links" : "wait"}>
             {phoneUrls.length > 0 ? (
               phoneUrls.map((url, index) => (
@@ -1009,7 +1012,7 @@ function DesktopApp() {
             )}
           </div>
         )}
-        <div className="bar">
+        {!noCamera && <div className="bar">
           <button type="button" onClick={() => sendCommand("photo")}>
             Take image
           </button>
@@ -1023,7 +1026,7 @@ function DesktopApp() {
             {saving ? "Saving…" : recording ? "Stop" : "Record"}
           </button>
           {saveError || status ? <p className="status">{saveError || status}</p> : null}
-        </div>
+        </div>}
         {panelOpen ? null : (
           <button
             type="button"
@@ -1051,7 +1054,7 @@ function DesktopApp() {
         <button type="button" disabled>
           VR arena (WIP)
         </button>
-        {shown && <details>
+        {(shown || noCamera) && <details>
           <summary>Pair another device</summary>
           {phoneUrls.map((url, index) => <PhoneUrl key={url} url={url} place={placeLabel(index, phoneUrls.length)} />)}
         </details>}
@@ -1066,9 +1069,10 @@ function DesktopApp() {
         ) : (
           <select
             aria-label="Cameras"
-            value={links.some((link) => link.id === selected) ? (selected ?? "") : links[0].id}
+            value={selected ?? links[0].id}
             onChange={(event) => setSelected(event.target.value)}
           >
+            <option value="">No camera</option>
             {links.map((link) => (
               <option key={link.id} value={link.id}>
                 {cameraLabel(link.id, saved)}
